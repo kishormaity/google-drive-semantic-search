@@ -1,0 +1,3 @@
+{"query_id": "Q014", "category": "semantic", "query": "Why index small pieces of text but give larger passages to the generator?", "expected_document_ids": ["doc_017"], "retrieved_document_ids": ["doc_005", "doc_001", "doc_004", "doc_010", "doc_002"], "recall@5": 0.0}
+{"query_id": "Q033", "category": "ambiguous", "query": "reranking", "expected_document_ids": ["doc_018", "doc_008"], "retrieved_document_ids": ["doc_018", "doc_007", "doc_011"], "recall@5": 0.5}
+{"query_id": "Q039", "category": "conversational", "query": "Which ranking method does it recommend?", "expected_document_ids": ["doc_002"], "retrieved_document_ids": ["doc_007", "doc_005", "doc_006", "doc_014"], "recall@5": 0.0}

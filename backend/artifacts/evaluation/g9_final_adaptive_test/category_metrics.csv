@@ -1,0 +1,9 @@
+category,query_count,recall@5,mrr,ndcg@5,mean_latency_ms
+ambiguous,1,0.5,0.5,0.3869,218.952
+conversational,2,1.0,0.75,0.8155,349.879
+exact_lookup,2,1.0,1.0,1.0,0.351
+factual,2,1.0,1.0,1.0,223.212
+keyword,2,1.0,1.0,1.0,4853.953
+metadata,2,1.0,0.75,0.8255,172.439
+multi_doc,2,0.75,1.0,0.7664,553.707
+semantic,2,1.0,0.75,0.8155,437.155

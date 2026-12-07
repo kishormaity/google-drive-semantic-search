@@ -1,6 +1,6 @@
 # evaluator.py
 
-from langchain_anthropic import ChatAnthropic
+from langchain_google_genai import ChatGoogleGenerativeAI
 import os
 from dotenv import load_dotenv
 from typing import Dict, List, Tuple, Optional
@@ -10,11 +10,18 @@ from main import query_llm  # Add missing import
 
 load_dotenv()
 
-llm = ChatAnthropic(
-    model="claude-3-haiku-20240307",
-    api_key=os.getenv("ANTHROPIC_API_KEY"),
-    temperature=0  # Ensure deterministic scoring
-)
+_eval_llm = None
+
+def get_eval_llm():
+    """Lazily initialize the evaluation LLM to avoid import-time API key requirements."""
+    global _eval_llm
+    if _eval_llm is None:
+        _eval_llm = ChatGoogleGenerativeAI(
+            model="gemini-3.5-flash",
+            google_api_key=os.getenv("GEMINI_API_KEY"),
+            temperature=0  # Ensure deterministic scoring
+        )
+    return _eval_llm
 
 def evaluate_semantic_match(query: str, result: str) -> int:
     """
@@ -36,8 +43,11 @@ Respond ONLY with the number (0, 1, or 2).
 """
 
     try:
-        response = llm.invoke(prompt)
-        score = int(str(response.content).strip()[0])
+        response = get_eval_llm().invoke(prompt)
+        response_content = response.content
+        if isinstance(response_content, list):
+            response_content = "".join([part.get("text", "") if isinstance(part, dict) else str(part) for part in response_content])
+        score = int(str(response_content).strip()[0])
         return score
     except Exception as e:
         print(f"Evaluation failed: {e}")

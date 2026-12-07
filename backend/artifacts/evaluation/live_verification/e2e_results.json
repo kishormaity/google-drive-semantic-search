@@ -1,0 +1,102 @@
+[
+  {
+    "scenario": "T1_exact",
+    "query": "Find the document named hybrid_retrieval_design.md",
+    "status": 200,
+    "latency_ms": 45306.48,
+    "sources_count": 8,
+    "validation": {
+      "cited_ids": [
+        1,
+        2
+      ],
+      "valid_cited_ids": [
+        1,
+        2
+      ],
+      "invalid_cited_ids": [],
+      "citation_validity": 1.0,
+      "has_citations": true
+    },
+    "error": null,
+    "answer": "Based on the provided documents, **`hybrid_retrieval_design.md`** details the following:\n\n* **Experiment ID:** RAG-EXP-004 [1].\n* **Retrieval Components:** \n  * **Dense Vector Search:** Captures semantic similarity and paraphrases, though it often misses exact identifiers, filenames, and rare technical acronyms [1].\n  * **Sparse Lexical Retrieval (BM25):** Excels at exact keyword matching [1].\n* **Fusion Strategy:** Combines dense FAISS rankings and sparse BM25 rankings using Reciprocal Rank Fusion (RRF) with $k=60$ [2]. RRF is parameter-free and avoids score calibration issues between cosine similarity and BM25 TF-IDF scores [2]."
+  },
+  {
+    "scenario": "T2_factual",
+    "query": "What was the chunk size and chunk overlap in the RAG architecture overview?",
+    "status": 200,
+    "latency_ms": 213538.18,
+    "sources_count": 8,
+    "validation": {
+      "cited_ids": [],
+      "valid_cited_ids": [],
+      "invalid_cited_ids": [],
+      "citation_validity": 1.0,
+      "has_citations": false
+    },
+    "error": null,
+    "answer": "The RAG architecture overview specifies that documents are split into **800\u2011character chunks** with a **300\u2011character overlap** between adjacent chunks\u30101\u3011."
+  },
+  {
+    "scenario": "T3_semantic",
+    "query": "How can meaning-based search and exact-word search be combined?",
+    "status": 200,
+    "latency_ms": 216273.14,
+    "sources_count": 8,
+    "validation": {
+      "cited_ids": [
+        1,
+        2,
+        7
+      ],
+      "valid_cited_ids": [
+        1,
+        2,
+        7
+      ],
+      "invalid_cited_ids": [],
+      "citation_validity": 1.0,
+      "has_citations": true
+    },
+    "error": null,
+    "answer": "Meaning\u2011based (dense) search and exact\u2011word (lexical) search can be combined by running both retrieval methods in parallel and then merging their results.  \nA typical hybrid pipeline is:\n\n1. **Run a dense vector search** (e.g., FAISS) to capture semantic similarity and paraphrases.  \n2. **Run a sparse lexical search** (e.g., BM25) to catch exact identifiers, filenames, and rare technical acronyms.  \n3. **Fuse the two ranked lists**\u2014for example, using Reciprocal Rank Fusion (RRF) or a weighted sum\u2014to produce a single candidate set.  \n4. **Optionally rerank the top candidates** with a cross\u2011encoder (e.g., ms\u2011marco\u2011MiniLM\u2011L\u20116\u2011v2) to refine relevance.  \n\nThis hybrid approach leverages the strengths of both dense and sparse retrieval, as described in the hybrid retrieval design and Project\u202fBeta\u2019s architecture.  \n\n[1] Hybrid Retrieval Design (RAG\u2011EXP\u2011004)  \n[2] Project Beta Technical Report  \n[7] Cross\u2011Encoder Reranking Notes"
+  },
+  {
+    "scenario": "T5_multi_doc",
+    "query": "Compare the retrieval approaches described in Project Alpha and Project Beta",
+    "status": 200,
+    "latency_ms": 187874.18,
+    "sources_count": 8,
+    "validation": {
+      "cited_ids": [
+        1,
+        2
+      ],
+      "valid_cited_ids": [
+        1,
+        2
+      ],
+      "invalid_cited_ids": [],
+      "citation_validity": 1.0,
+      "has_citations": true
+    },
+    "error": null,
+    "answer": "Project\u202fAlpha relies on a **pure dense\u2011vector pipeline**: documents are chunked into fixed\u2011size 512\u2011token pieces, embeddings are generated and stored in FAISS, and the top\u2011k chunks are returned directly without any additional ranking or lexical filtering\u202f[1].  \nIn contrast, Project\u202fBeta uses a **hybrid retrieval strategy** that first combines BM25 lexical search with dense embeddings through Reciprocal Rank Fusion (RRF), then applies a cross\u2011encoder reranker (ms\u2011marco\u2011MiniLM\u2011L\u20116\u2011v2) to optimise Precision@3\u202f[2].  \n\nThus, Alpha\u2019s approach is simpler and relies solely on semantic similarity, while Beta\u2019s method incorporates exact keyword matching and a learned reranking step to improve precision on the top results."
+  },
+  {
+    "scenario": "T7_unanswerable",
+    "query": "What was the Q3 2025 revenue of Acme Aerospace?",
+    "status": 200,
+    "latency_ms": 96126.69,
+    "sources_count": 8,
+    "validation": {
+      "cited_ids": [],
+      "valid_cited_ids": [],
+      "invalid_cited_ids": [],
+      "citation_validity": 1.0,
+      "has_citations": false
+    },
+    "error": null,
+    "answer": "I could not find sufficient information in the indexed documents to answer this question."
+  }
+]

@@ -1,0 +1,128 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+credentials.json
+tokens/
+user_data/
+.pytest_cache/# Fix Demo Session Isolation and Conversation Persistence
+
+During manual browser testing, immediately after logging into demo mode, the sidebar displays old conversations, including queries from previous automated live evaluation runs.
+
+A new demo user should start with an empty conversation history.
+
+## 1. Investigate the root cause
+
+Inspect:
+
+- backend/api.py
+- Backend conversation storage and persistence
+- Demo login implementation
+- HMAC session token generation and validation
+- frontend/src/store/index.ts
+- Zustand persistence
+- localStorage and sessionStorage
+- Login and logout lifecycle
+- Conversation listing API
+
+Determine whether old conversations originate from shared backend storage, persisted frontend state, or both.
+
+The common demo@example.com identity must not be used as the conversation ownership identifier for every demo user.
+
+## 2. Implement proper demo session isolation
+
+Requirements:
+
+- Generate a unique, server-controlled session identity for every new demo session.
+- Issue a signed session token bound to that identity.
+- Keep demo@example.com only as a display identity if necessary.
+- Associate conversations with the authenticated unique session identity.
+- Share the synthetic FAISS and BM25 indexes across demo sessions.
+- Do not duplicate the vector index for every user.
+- Never share chat histories between independent demo sessions.
+- Never expose personal Google Drive conversations in demo mode.
+- Start each newly created demo session with an empty conversation sidebar.
+- Preserve conversation history when refreshing within the same active session.
+- Clear the active frontend authentication and conversation state on logout.
+- A fresh login after logout should initialize a new demo session.
+- Prevent clients from accessing another session by supplying its conversation ID.
+
+Do not disable authorization or rely only on client-generated identifiers.
+
+## 3. Fix conversation lifecycle
+
+Also verify the previously reported conversation lifecycle issue:
+
+- The first submitted question creates one conversation.
+- Subsequent questions reuse the active conversation ID.
+- Follow-up messages remain within the same conversation.
+- The sidebar updates an existing conversation instead of creating duplicate entries.
+- Clicking New Conversation explicitly creates an independent conversation.
+- Conversation titles are based on the first user question.
+- Sources and citations remain associated with their respective assistant messages.
+
+## 4. Isolate automated evaluation data
+
+Ensure automated evaluation and smoke tests use temporary or dedicated conversation storage.
+
+Automated test conversations must never appear in the normal demo interface.
+
+Inspect existing stored evaluation conversations.
+
+Do not delete personal Google Drive conversations or unrelated user data.
+
+Report any legacy demo data requiring cleanup and provide a safe, scoped cleanup command.
+
+## 5. Regression tests
+
+Add deterministic tests using two independent demo sessions, A and B.
+
+Verify:
+
+- Both sessions start with empty conversation histories.
+- Session A creates one conversation containing four questions.
+- Session A sees exactly one conversation.
+- Session B cannot see Session A's conversation.
+- Session B cannot retrieve, modify or delete Session A's conversation.
+- Both sessions use the shared synthetic retrieval index.
+- Refreshing Session A preserves its own history.
+- Logging out and creating a fresh session starts with empty history.
+- Source metadata persists correctly.
+- Personal-mode authentication and conversation behavior remain unaffected.
+- Automated tests do not pollute normal conversation storage.
+
+## 6. Verification
+
+Run:
+
+- Complete backend pytest suite.
+- Frontend TypeScript check.
+- Frontend production build.
+- Actual browser interaction tests, if available.
+
+Use mocked LLM responses to avoid consuming live API quota.
+
+## 7. Final report
+
+Create:
+
+docs/implementation/final_preflight/DEMO_SESSION_ISOLATION_REPORT.md
+
+Report:
+
+- Verified root cause.
+- Session identity design.
+- Conversation ownership mechanism.
+- Shared retrieval resource management.
+- Frontend state cleanup.
+- Automated evaluation isolation.
+- Modified source files.
+- Regression test results.
+- Browser verification results.
+- Remaining limitations.
+
+Do not modify retrieval algorithms, embedding models, chunking strategies, LLM configuration or historical evaluation results.
+
+Do not commit, push or deploy.
+
+The objective is to ensure that every new demo user receives a clean, private conversation workspace while sharing the same read-only synthetic document collection.

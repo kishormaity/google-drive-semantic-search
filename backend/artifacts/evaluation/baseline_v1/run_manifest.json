@@ -1,0 +1,15 @@
+{
+  "index_stats": {
+    "corpus_hash": "d688036dd4eb6ac2dcc0c2ffa5a7674b394f77143a7ebdc1c4a73563cc432757",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "chunk_size": 800,
+    "chunk_overlap": 300,
+    "document_count": 20,
+    "total_chars": 5966,
+    "chunk_count": 20,
+    "model_load_ms": 7720.249,
+    "index_build_ms": 907.377,
+    "reused": false
+  },
+  "experiment_name": "phase_a_stabilized_baseline"
+}

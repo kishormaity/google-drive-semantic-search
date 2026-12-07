@@ -1,0 +1,6 @@
+INTERNSHIP APPLICATION NOTES
+Target Roles: LLM Engineer, Applied AI Intern.
+Key Portfolio Talking Points:
+1. Built a Google Drive RAG assistant with FastAPI and Next.js.
+2. Evaluated retrieval with Recall@5, MRR, and NDCG@5.
+3. Addressed prompt injection by isolating retrieved text in XML tags.

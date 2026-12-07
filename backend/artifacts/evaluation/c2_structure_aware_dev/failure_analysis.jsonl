@@ -1,0 +1,2 @@
+{"query_id": "Q001", "category": "exact_lookup", "query": "Find the document named hybrid_retrieval_design.md", "expected_document_ids": ["doc_002"], "retrieved_document_ids": ["doc_004"], "recall@5": 0.0}
+{"query_id": "Q033", "category": "ambiguous", "query": "reranking", "expected_document_ids": ["doc_018", "doc_008"], "retrieved_document_ids": ["doc_018", "doc_007", "doc_011"], "recall@5": 0.5}

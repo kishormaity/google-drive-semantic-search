@@ -1,0 +1,622 @@
+# api.py
+import hmac
+import hashlib
+import os
+import json
+import uuid
+import time
+import base64
+import requests
+from datetime import datetime
+from typing import Dict, List, Optional
+from fastapi import FastAPI, HTTPException, Body, Header
+from fastapi.responses import StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+# Import core semantic search functions
+from main import load_documents, load_or_create_vectorstore, query_llm_stream, default_config
+from auth import auth_servers, get_free_port, run_background_auth_server, get_user_profile
+from config import BACKEND_DIR
+
+app = FastAPI(title="Google Drive Semantic Search API")
+
+# Add CORS Middleware to support requests from Next.js (port 3000)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# In-memory session store (mapping user_id to loaded vectorstore)
+sessions = {}
+
+class LoginRequest(BaseModel):
+    email: str
+    tx_id: Optional[str] = None
+
+class ChatRequest(BaseModel):
+    email: str
+    query: str
+    conversation_id: str
+    config_overrides: Optional[dict] = None
+
+class RenameRequest(BaseModel):
+    title: str
+
+def _sign_session_token(email: str, mode: str = "personal", sub: Optional[str] = None, ttl_seconds: int = 86400) -> str:
+    """Issues an HMAC-SHA256 signed session token bound to verified user identity, mode, and expiration."""
+    secret = os.getenv("SESSION_SECRET", "local-dev-secret-change-in-prod").encode("utf-8")
+    payload = {
+        "uid": email,
+        "mode": mode,
+        "exp": int(time.time()) + ttl_seconds,
+    }
+    if sub:
+        payload["sub"] = sub
+    payload_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")).decode("ascii")
+    sig = hmac.new(secret, payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def _verify_signed_token(token: str) -> dict:
+    """Verifies HMAC signature and expiration of a session token."""
+    secret = os.getenv("SESSION_SECRET", "local-dev-secret-change-in-prod").encode("utf-8")
+    if "." not in token:
+        raise HTTPException(status_code=401, detail="Invalid session token format.")
+    payload_b64, sig = token.rsplit(".", 1)
+    expected_sig = hmac.new(secret, payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        raise HTTPException(status_code=403, detail="Forbidden: invalid session token signature.")
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid session token payload.")
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Session token expired.")
+    return payload
+
+
+def verify_session_access(email: str, authorization: Optional[str] = None) -> str:
+    """Enforces HMAC session token ownership. Personal mode always fails closed."""
+    cleaned = validate_safe_id(email, "email")
+    app_mode = os.getenv("APP_MODE", "personal").lower()
+    if app_mode == "personal":
+        enforce = True
+    else:
+        enforce = os.getenv("ENFORCE_AUTH", "false").lower() == "true"
+    if not enforce and not authorization:
+        return cleaned
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header.")
+    token = authorization.split(" ", 1)[1].strip()
+    payload = _verify_signed_token(token)
+    token_uid = payload.get("uid", "")
+    if not hmac.compare_digest(token_uid, cleaned):
+        raise HTTPException(status_code=403, detail="Forbidden: session token does not match user.")
+    app_mode = os.getenv("APP_MODE", "personal").lower()
+    token_mode = payload.get("mode", "personal")
+    if token_mode != app_mode:
+        raise HTTPException(status_code=403, detail="Forbidden: session token mode mismatch.")
+    return cleaned
+
+
+def validate_safe_id(value: str, field_name: str = "identifier") -> str:
+    """Rejects empty values or path traversal characters in user/conversation IDs."""
+    cleaned = (value or "").strip()
+    if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned or ":" in cleaned:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}.")
+    return cleaned
+
+def get_user_vectorstore(user_id: str):
+    """Retrieves or loads the vectorstore for a user session (or isolated demo index in APP_MODE=demo)."""
+    if os.getenv("APP_MODE", "personal").lower() == "demo":
+        if "demo" not in sessions:
+            demo_idx = os.path.join(BACKEND_DIR, "artifacts", "evaluation", "indexes", "c3_structure_enriched")
+            if not os.path.exists(os.path.join(demo_idx, "index.faiss")):
+                raise HTTPException(status_code=503, detail="Demo index not initialized.")
+            from langchain_community.vectorstores import FAISS
+            from langchain_huggingface import HuggingFaceEmbeddings
+            emb = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+            vs = FAISS.load_local(demo_idx, emb, allow_dangerous_deserialization=True)
+            sessions["demo"] = {"vectorstore": vs, "status": "ready", "config": default_config.copy()}
+        return sessions["demo"]["vectorstore"]
+
+    user_id = validate_safe_id(user_id, "user_id")
+    if user_id in sessions:
+        if sessions[user_id].get("status") == "indexing":
+            raise HTTPException(
+                status_code=425,
+                detail="Vectorstore is currently initializing. Please try again in a few moments."
+            )
+        return sessions[user_id]["vectorstore"]
+    
+    # Check if existing FAISS index is on disk
+    index_path = os.path.join(BACKEND_DIR, "user_data", user_id, "faiss_index")
+    if os.path.exists(os.path.join(index_path, "index.faiss")):
+        print(f"FAISS index found for {user_id}. Loading...")
+        vectorstore = load_or_create_vectorstore(documents=None, user_id=user_id, use_existing=True)
+        sessions[user_id] = {
+            "vectorstore": vectorstore,
+            "status": "ready",
+            "config": default_config.copy()
+        }
+        return vectorstore
+    else:
+        raise HTTPException(
+            status_code=400, 
+            detail="Vectorstore not initialized. Please call /api/login first."
+        )
+
+def get_conversations_dir(user_id: str) -> str:
+    """Helper to get and create the user's conversations folder."""
+    user_id = validate_safe_id(user_id, "user_id")
+    conv_dir = os.path.join(BACKEND_DIR, "user_data", user_id, "conversations")
+    os.makedirs(conv_dir, exist_ok=True)
+    return conv_dir
+
+def save_conversation(user_id: str, conv: dict):
+    """Saves a conversation dict to a JSON file."""
+    conv_dir = get_conversations_dir(user_id)
+    file_path = os.path.join(conv_dir, f"{conv['id']}.json")
+    with open(file_path, "w", encoding="utf-8") as f:
+        json.dump(conv, f, indent=2, default=str)
+
+def load_conversation_file(user_id: str, conv_id: str) -> dict:
+    """Loads a single conversation from disk."""
+    conv_id = validate_safe_id(conv_id, "conversation_id")
+    file_path = os.path.join(get_conversations_dir(user_id), f"{conv_id}.json")
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    with open(file_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+# === API ENDPOINTS ===
+
+@app.post("/api/login")
+def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)):
+    if os.getenv("APP_MODE", "personal").lower() == "demo":
+        demo_session_id = f"demo_{uuid.uuid4().hex[:12]}"
+        get_user_vectorstore(demo_session_id)
+        return {
+            "success": True,
+            "email": demo_session_id,
+            "display_email": "demo@example.com",
+            "isNew": False,
+            "name": "Demo User",
+            "app_mode": "demo",
+            "session_token": _sign_session_token(demo_session_id, mode="demo"),
+        }
+
+    user_id = validate_safe_id(req.email, "email")
+    print(f"[API_LOGIN] Received login request for user_id: {user_id}")
+
+    # Verify either an existing valid session token OR a completed, unclaimed OAuth transaction
+    verified_via_token = False
+    if authorization and authorization.startswith("Bearer "):
+        try:
+            verify_session_access(user_id, authorization)
+            verified_via_token = True
+        except HTTPException:
+            verified_via_token = False
+
+    claimed_tx = None
+    if not verified_via_token and req.tx_id:
+        for tx_key, tx_val in list(auth_servers.items()):
+            if tx_val.get("tx_id") == req.tx_id:
+                if tx_val.get("claimed"):
+                    raise HTTPException(status_code=403, detail="OAuth transaction already claimed.")
+                if tx_val.get("status") != "authenticated":
+                    raise HTTPException(status_code=401, detail="OAuth transaction is not authenticated.")
+                if time.time() > tx_val.get("expires_at", 0):
+                    raise HTTPException(status_code=401, detail="OAuth transaction expired.")
+                tx_email = tx_val.get("real_email") or tx_key
+                if tx_email != user_id and tx_key != user_id:
+                    raise HTTPException(status_code=403, detail="OAuth transaction does not match user.")
+                tx_val["claimed"] = True
+                claimed_tx = (tx_key, tx_val)
+                user_id = tx_email
+                break
+        if claimed_tx is None:
+            raise HTTPException(status_code=401, detail="Invalid or unknown OAuth transaction.")
+
+    if not verified_via_token and claimed_tx is None:
+        # Unauthenticated login attempt: initiate or reuse a pending OAuth transaction
+        existing_tx = auth_servers.get(user_id)
+        if existing_tx and existing_tx.get("status") == "pending" and time.time() < existing_tx.get("expires_at", 0):
+            tx = existing_tx
+        else:
+            port = get_free_port()
+            login_hint_val = user_id if "@" in user_id else None
+            tx = run_background_auth_server(user_id, port, login_hint=login_hint_val)
+        return {
+            "success": False,
+            "requires_auth": True,
+            "auth_url": tx["auth_url"],
+            "tx_id": tx["tx_id"],
+            "email": user_id,
+        }
+
+    try:
+        from main import authenticate_drive
+        creds = authenticate_drive(user_id, run_server=False)
+        profile = get_user_profile(creds)
+        real_email = profile.get("email", user_id)
+
+        if real_email in sessions and sessions[real_email].get("status") == "indexing":
+            return {
+                "success": False,
+                "status": "indexing",
+                "email": real_email,
+                "requires_auth": False
+            }
+
+        index_path = os.path.join(BACKEND_DIR, "user_data", real_email, "faiss_index")
+        is_new = not os.path.exists(os.path.join(index_path, "index.faiss"))
+
+        if real_email not in sessions or sessions[real_email].get("status") != "ready":
+            if not is_new:
+                vectorstore = load_or_create_vectorstore(documents=None, user_id=real_email, use_existing=True)
+                sessions[real_email] = {
+                    "vectorstore": vectorstore,
+                    "status": "ready",
+                    "config": default_config.copy()
+                }
+            else:
+                sessions[real_email] = {"status": "indexing"}
+                try:
+                    from chunking import chunk_documents
+                    from sync_manager import compute_config_fingerprint, save_manifest_atomic
+                    from langchain_community.vectorstores import FAISS
+                    from langchain_huggingface import HuggingFaceEmbeddings
+
+                    docs = load_documents(real_email)
+                    chunks = chunk_documents(
+                        docs,
+                        strategy="structure_aware",
+                        chunk_size=192,
+                        chunk_overlap=48,
+                        contextual_enrichment=True,
+                    )
+                    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+                    vectorstore = FAISS.from_documents(chunks, embeddings)
+                    os.makedirs(index_path, exist_ok=True)
+                    vectorstore.save_local(index_path)
+
+                    cfg_fp = compute_config_fingerprint(
+                        embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+                        chunking_strategy="structure_aware",
+                        chunk_size=192,
+                        chunk_overlap=48,
+                        contextual_enrichment=True,
+                    )
+                    save_manifest_atomic(
+                        os.path.join(index_path, "index_manifest.json"),
+                        {"schema_version": "1.0", "config_fingerprint": cfg_fp, "documents": {}},
+                    )
+                    sessions[real_email] = {
+                        "vectorstore": vectorstore,
+                        "status": "ready",
+                        "config": default_config.copy()
+                    }
+                except Exception as e:
+                    if real_email in sessions:
+                        del sessions[real_email]
+                    raise e
+
+        if claimed_tx and claimed_tx[0] in auth_servers:
+            del auth_servers[claimed_tx[0]]
+
+        return {
+            "success": True,
+            "email": real_email,
+            "isNew": is_new,
+            "name": profile.get("name"),
+            "picture": profile.get("picture"),
+            "session_token": _sign_session_token(real_email, mode="personal", sub=profile.get("sub")),
+        }
+    except Exception as e:
+        print(f"[API_LOGIN] Exception occurred during login: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
+
+
+@app.get("/api/auth/status")
+def auth_status(user_id: str, tx_id: str):
+    """Polls an existing OAuth transaction without regenerating state or auth URLs."""
+    cleaned_uid = validate_safe_id(user_id, "user_id")
+    tx = auth_servers.get(cleaned_uid)
+    if not tx or tx.get("tx_id") != tx_id:
+        raise HTTPException(status_code=404, detail="OAuth transaction not found.")
+    if tx.get("status") == "pending" and time.time() > tx.get("expires_at", 0):
+        tx["status"] = "expired"
+        tx["error"] = "OAuth transaction expired."
+    return {
+        "status": tx.get("status"),
+        "email": tx.get("real_email") or cleaned_uid,
+        "error": tx.get("error"),
+    }
+
+@app.get("/api/conversations")
+async def list_conversations(email: str, authorization: Optional[str] = Header(default=None)):
+    """Lists all conversations for a user (metadata only)."""
+    email = verify_session_access(email, authorization)
+    conv_dir = get_conversations_dir(email)
+    conversations = []
+    
+    for filename in os.listdir(conv_dir):
+        if filename.endswith(".json"):
+            file_path = os.path.join(conv_dir, filename)
+            try:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    conversations.append({
+                        "id": data["id"],
+                        "title": data["title"],
+                        "createdAt": data.get("createdAt"),
+                        "updatedAt": data.get("updatedAt")
+                    })
+            except Exception as e:
+                print(f"Error reading conversation file {filename}: {e}")
+                
+    # Sort by updatedAt descending
+    conversations.sort(key=lambda x: x.get("updatedAt", ""), reverse=True)
+    return conversations
+
+@app.get("/api/conversation/{conv_id}")
+async def get_conversation(conv_id: str, email: str, authorization: Optional[str] = Header(default=None)):
+    """Loads a full conversation history."""
+    email = verify_session_access(email, authorization)
+    return load_conversation_file(email, conv_id)
+
+@app.delete("/api/conversation/{conv_id}")
+async def delete_conversation(conv_id: str, email: str, authorization: Optional[str] = Header(default=None)):
+    """Deletes a conversation from disk."""
+    email = verify_session_access(email, authorization)
+    conv_id = validate_safe_id(conv_id, "conversation_id")
+    file_path = os.path.join(get_conversations_dir(email), f"{conv_id}.json")
+    if os.path.exists(file_path):
+        os.remove(file_path)
+        return {"success": True}
+    raise HTTPException(status_code=404, detail="Conversation not found.")
+
+@app.patch("/api/conversation/{conv_id}")
+async def rename_conversation(conv_id: str, email: str, req: RenameRequest, authorization: Optional[str] = Header(default=None)):
+    """Updates a conversation title."""
+    email = verify_session_access(email, authorization)
+    conv = load_conversation_file(email, conv_id)
+    conv["title"] = req.title
+    conv["updatedAt"] = datetime.now().isoformat()
+    save_conversation(email, conv)
+    return conv
+
+@app.post("/api/chat")
+async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
+    """Handles chatbot query and streams the token response."""
+    user_id = verify_session_access(req.email, authorization)
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Query cannot be empty.")
+    validate_safe_id(req.conversation_id, "conversation_id")
+    vectorstore = get_user_vectorstore(user_id)
+    
+    # Load configuration settings, merging overrides if provided
+    session_obj = sessions.get(user_id) or sessions.get("demo") or {}
+    config = session_obj.get("config", default_config).copy()
+    if req.config_overrides:
+        config.update(req.config_overrides)
+        
+    # Load or create conversation history
+    try:
+        conv = load_conversation_file(user_id, req.conversation_id)
+    except HTTPException:
+        # Create new conversation structure if it doesn't exist
+        conv = {
+            "id": req.conversation_id,
+            "title": req.query[:40] + ("..." if len(req.query) > 40 else ""),
+            "messages": [],
+            "createdAt": datetime.now().isoformat(),
+            "updatedAt": datetime.now().isoformat()
+        }
+    
+    # Append the user message
+    conv["messages"].append({
+        "role": "user",
+        "content": req.query,
+        "timestamp": datetime.now().isoformat()
+    })
+    
+    def _extract_tenant_inventory(vs) -> List[dict]:
+        seen = {}
+        docs_dict = getattr(getattr(vs, "docstore", None), "_dict", {}) or {}
+        for d in docs_dict.values():
+            meta = getattr(d, "metadata", {}) or {}
+            fid = meta.get("file_id") or meta.get("file_name") or meta.get("source")
+            if not fid or fid in seen:
+                continue
+            seen[fid] = {
+                "file_id": fid,
+                "file_name": meta.get("file_name") or meta.get("title") or str(fid),
+                "file_type": meta.get("file_type") or meta.get("mimeType") or "unknown",
+                "folder": meta.get("folder") or "root",
+                "modified_time": meta.get("modified_time") or meta.get("modifiedTime") or "",
+                "source_url": meta.get("source_url") or meta.get("source") or "",
+            }
+        return list(seen.values())
+
+    def _is_inventory_query(q: str) -> bool:
+        ql = (q or "").strip().lower()
+        # Content-level questions about a specific corpus/document must use normal RAG
+        content_exclusions = ("corpus", "synthetic", "described", "mentioned", "inside the", "in neuroroute")
+        if any(ex in ql for ex in content_exclusions):
+            return False
+        patterns = (
+            "what documents are available",
+            "list my indexed",
+            "which pdf",
+            "how many pdf",
+            "how many documents are indexed",
+            "how many files are indexed",
+            "how many documents do i have",
+            "how many files do i have",
+            "how many documents are available",
+            "count my documents",
+            "show my indexed documents",
+            "what files are indexed",
+            "list all indexed",
+            "list all documents",
+            "list my documents",
+        )
+        return any(p in ql for p in patterns)
+
+    def _match_exact_filename(q: str, inventory: List[dict]) -> Optional[dict]:
+        ql = (q or "").strip().lower()
+        for item in inventory:
+            fname = (item.get("file_name") or "").lower()
+            if fname and fname in ql:
+                return item
+        return None
+
+    def response_streamer():
+        from query_engine import query_llm_native_stream
+        accumulated = []
+        latest_sources = []
+        prior_history = conv["messages"][:-1]
+        try:
+            inventory = _extract_tenant_inventory(vectorstore)
+            if _is_inventory_query(req.query):
+                trace = {"intent": "DOCUMENT_INVENTORY", "retrieval_mode": "metadata_inventory"}
+                yield f"data: {json.dumps({'sources': [], 'trace': trace})}\n\n"
+                ql = req.query.lower()
+                filtered = (
+                    [i for i in inventory if "pdf" in (i.get("file_type") or "").lower() or (i.get("file_name") or "").lower().endswith(".pdf")]
+                    if "pdf" in ql
+                    else inventory
+                )
+                if not filtered:
+                    msg = "Your indexed collection currently contains **0 matching documents**."
+                else:
+                    label = "document" if len(filtered) == 1 else "documents"
+                    lines = [
+                        f"Your indexed collection contains **{len(filtered)} {label}** (distinct from chunks):\n",
+                        "| Filename | Type | Folder | Source |",
+                        "| --- | --- | --- | --- |",
+                    ]
+                    for item in filtered:
+                        link = f"[Google Drive]({item['source_url']})" if item.get("source_url") else "N/A"
+                        lines.append(f"| {item['file_name']} | {item['file_type']} | {item['folder']} | {link} |")
+                    msg = "\n".join(lines)
+                accumulated.append(msg)
+                yield f"data: {json.dumps({'text': msg})}\n\n"
+                yield f"data: {json.dumps({'done': True})}\n\n"
+            elif (exact_doc := _match_exact_filename(req.query, inventory)) is not None and any(
+                kw in req.query.lower() for kw in ("find ", "locate ", "metadata", "link ", "url ", "where is ")
+            ):
+                trace = {"intent": "EXACT_FILENAME_LOOKUP", "retrieval_mode": "metadata_exact"}
+                src = {
+                    "citation_id": 1,
+                    "file_id": exact_doc["file_id"],
+                    "file_name": exact_doc["file_name"],
+                    "source_url": exact_doc["source_url"],
+                    "excerpt": f"Matched document metadata for {exact_doc['file_name']}.",
+                }
+                latest_sources = [src]
+                yield f"data: {json.dumps({'sources': latest_sources, 'trace': trace})}\n\n"
+                link_line = f"- **Source Link**: [{exact_doc['file_name']}]({exact_doc['source_url']})" if exact_doc.get("source_url") else "- **Source Link**: Not available in metadata"
+                msg = (
+                    f"Found **{exact_doc['file_name']}** [1]:\n\n"
+                    f"- **File Type**: `{exact_doc['file_type']}`\n"
+                    f"- **Folder**: `{exact_doc['folder']}`\n"
+                    f"- **Last Modified**: `{exact_doc['modified_time'] or 'N/A'}`\n"
+                    f"{link_line}"
+                )
+                accumulated.append(msg)
+                yield f"data: {json.dumps({'text': msg})}\n\n"
+                yield f"data: {json.dumps({'done': True})}\n\n"
+            else:
+                for ev in query_llm_native_stream(
+                    vectorstore=vectorstore,
+                    query=req.query,
+                    retrieval_count=config["retrieval_count"],
+                    model=config["model"],
+                    temperature=config["temperature"],
+                    retrieval_mode=config.get("retrieval_mode", "adaptive"),
+                    conversation_history=prior_history,
+                ):
+                    etype = ev.get("event")
+                    if etype == "sources":
+                        latest_sources = ev["sources"]
+                        yield f"data: {json.dumps({'sources': latest_sources, 'trace': ev.get('trace')})}\n\n"
+                    elif etype == "token":
+                        accumulated.append(ev["text"])
+                        yield f"data: {json.dumps({'text': ''.join(accumulated)})}\n\n"
+                    elif etype == "validation":
+                        yield f"data: {json.dumps({'validation': ev['validation']})}\n\n"
+                    elif etype == "error":
+                        yield f"data: {json.dumps({'error': ev['error']})}\n\n"
+                    elif etype == "done":
+                        break
+
+            full_response = "".join(accumulated)
+            if full_response:
+                conv["messages"].append({
+                    "role": "assistant",
+                    "content": full_response,
+                    "sources": latest_sources,
+                    "timestamp": datetime.now().isoformat()
+                })
+                conv["updatedAt"] = datetime.now().isoformat()
+                save_conversation(user_id, conv)
+
+            yield "data: [DONE]\n\n"
+        except Exception:
+            yield f"data: {json.dumps({'error': 'An internal error occurred during generation.'})}\n\n"
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(response_streamer(), media_type="text/event-stream")
+
+@app.get("/health")
+def health_check():
+    """Lightweight health and readiness endpoint."""
+    return {"status": "ok", "app_mode": os.getenv("APP_MODE", "personal")}
+
+
+@app.post("/api/sync")
+def sync_drive(req: LoginRequest, authorization: Optional[str] = Header(default=None)):
+    """Incrementally synchronizes Google Drive documents for an authenticated user."""
+    if os.getenv("APP_MODE", "personal").lower() == "demo":
+        raise HTTPException(status_code=403, detail="Drive synchronization is disabled in demo mode.")
+    user_id = verify_session_access(req.email, authorization)
+    from drive_loader import list_drive_files
+    from langchain_huggingface import HuggingFaceEmbeddings
+    from langchain_google_community import GoogleDriveLoader
+    from main import authenticate_drive
+    from sync_manager import reconcile_and_sync
+
+    creds = authenticate_drive(user_id, run_server=False)
+    drive_files = list_drive_files(user_id)
+    loader = GoogleDriveLoader(credentials=creds, folder_id="root")
+
+    def _fetch_text(fmeta: dict):
+        fid = fmeta["id"]
+        mime = fmeta.get("mimeType", "")
+        if mime in ["application/vnd.google-apps.document", "application/vnd.google-apps.presentation"]:
+            docs = [loader._load_document_from_id(fid)]
+        elif mime == "application/vnd.google-apps.spreadsheet":
+            docs = loader._load_sheet_from_id(fid)
+        else:
+            docs = loader._load_file_from_id(fid)
+        docs = [d for d in docs if d is not None and d.page_content]
+        return "\n\n".join(d.page_content for d in docs) if docs else None
+
+    index_path = os.path.join(BACKEND_DIR, "user_data", user_id, "faiss_index")
+    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    vs, stats = reconcile_and_sync(drive_files, _fetch_text, index_path, embeddings)
+    if vs is not None:
+        sessions[user_id] = {"vectorstore": vs, "status": "ready", "config": default_config.copy()}
+    return stats
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("api:app", host="127.0.0.1", port=8000, reload=True)

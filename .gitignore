@@ -1,60 +1,23 @@
-# Byte-compiled / optimized / DLL files
+# Python
+.venv/
 __pycache__/
 *.py[cod]
-*$py.class
+.pytest_cache/
 
-# Virtual environment
-.venv/
-env/
-venv/
-ENV/
-*.env
-*.venv
+# Node / Next.js
+node_modules/
+.next/
 
-# Environment variables
+# Secrets & Personal Data
 .env
-
-# Credentials and secrets
+backend/.env
 credentials.json
-.credential.json
-*.key
-*.pem
-
-# VSCode / PyCharm / IDE settings
-.vscode/
-.idea/
-
-# macOS and Linux system files
-.DS_Store
-
-# Logs and cache
-*.log
-*.cache
-*.pid
-
-# Python egg
-*.egg
-*.egg-info/
-dist/
-build/
-
-# Jupyter notebook checkpoints
-.ipynb_checkpoints/
-
-# Gradio cache
-gradio_cached_examples/
-
-# FAISS vector DB or temporary files
-*.faiss
-*.pkl
-*.db
-index_store/
-
-# Runtime storage
-user_data/
+backend/credentials.json
 tokens/
+backend/tokens/
+user_data/
+backend/user_data/
 
-# My own notes or test files
-*.bak
-*.old
-test_*.py
+# Generated Evaluation Indexes
+artifacts/evaluation/indexes/
+backend/artifacts/evaluation/indexes/

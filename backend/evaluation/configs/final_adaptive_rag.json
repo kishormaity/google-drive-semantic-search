@@ -1,0 +1,15 @@
+{
+  "experiment_name": "G9_final_adaptive_rag",
+  "dataset_version": "v1",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_dimensions": 384,
+  "chunking_strategy": "structure_aware",
+  "max_tokens": 192,
+  "overlap_tokens": 48,
+  "contextual_enrichment": true,
+  "retrieval_mode": "adaptive",
+  "retrieval_count": 8,
+  "max_context_length": 6000,
+  "k_values": [1, 3, 5, 10],
+  "warmup_queries": 2
+}

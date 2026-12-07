@@ -1,0 +1,2 @@
+{"query_id": "Q031", "category": "multi_doc", "query": "Summarize the decisions from both the October and November 2026 meetings", "expected_document_ids": ["doc_011", "doc_012"], "retrieved_document_ids": ["doc_012", "doc_001", "doc_004", "doc_002", "doc_006"], "recall@5": 0.5}
+{"query_id": "Q034", "category": "ambiguous", "query": "security", "expected_document_ids": ["doc_015", "doc_019"], "retrieved_document_ids": ["doc_003", "doc_019", "doc_018", "doc_014", "doc_008"], "recall@5": 0.5}

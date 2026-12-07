@@ -1,0 +1,2 @@
+{"query_id": "Q025", "category": "metadata", "query": "Find security folder documents modified in November 2026", "expected_document_ids": ["doc_019"], "retrieved_document_ids": ["doc_012", "doc_011", "doc_004"], "recall@5": 0.0}
+{"query_id": "Q042", "category": "conversational", "query": "How much latency does it add on CPU?", "expected_document_ids": ["doc_018"], "retrieved_document_ids": ["doc_004", "doc_006", "doc_007"], "recall@5": 0.0}

@@ -1,0 +1,35 @@
+{
+  "split": "dev",
+  "total_queries": 25,
+  "answerable_queries": 23,
+  "unanswerable_queries": 2,
+  "overall_metrics": {
+    "mrr": 0.8949,
+    "precision@1": 0.8261,
+    "recall@1": 0.7174,
+    "hit_rate@1": 0.8261,
+    "ndcg@1": 0.8323,
+    "precision@3": 0.3913,
+    "recall@3": 0.9348,
+    "hit_rate@3": 0.9565,
+    "ndcg@3": 0.88,
+    "precision@5": 0.2435,
+    "recall@5": 0.9783,
+    "hit_rate@5": 1.0,
+    "ndcg@5": 0.905,
+    "precision@10": 0.1261,
+    "recall@10": 1.0,
+    "hit_rate@10": 1.0,
+    "ndcg@10": 0.9097
+  },
+  "multi_doc_metrics": {
+    "mean_fraction@5": 1.0,
+    "complete_coverage_rate@5": 1.0
+  },
+  "latency_stats": {
+    "mean_ms": 19.834,
+    "p50_ms": 19.675,
+    "p95_ms": 22.067,
+    "max_ms": 24.773
+  }
+}

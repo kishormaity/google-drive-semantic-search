@@ -1,0 +1,22 @@
+{
+  "index_stats": {
+    "corpus_hash": "d688036dd4eb6ac2dcc0c2ffa5a7674b394f77143a7ebdc1c4a73563cc432757",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "chunking_strategy": "structure_aware",
+    "chunk_size": 800,
+    "chunk_overlap": 300,
+    "max_tokens": 192,
+    "overlap_tokens": 48,
+    "contextual_enrichment": false,
+    "document_count": 20,
+    "total_chars": 5966,
+    "chunk_count": 27,
+    "mean_token_count": 54.07,
+    "max_token_count": 87,
+    "truncation_rate": 0.0,
+    "model_load_ms": 7537.851,
+    "index_build_ms": 592.153,
+    "reused": false
+  },
+  "experiment_name": "C2_structure_aware"
+}
