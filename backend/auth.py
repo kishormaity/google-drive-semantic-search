@@ -206,3 +206,100 @@ def authenticate_drive(user_id="default", run_server=True):
     print("New token stored.")
     
     return creds
+
+
+def _build_oauth_flow(scopes: list, redirect_uri: str):
+    """Builds a Google OAuth Flow from env vars (GOOGLE_CLIENT_ID/SECRET) or credentials.json."""
+    from google_auth_oauthlib.flow import Flow
+
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    if client_id and client_secret:
+        client_config = {
+            "web": {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "redirect_uris": [redirect_uri],
+            }
+        }
+        return Flow.from_client_config(client_config, scopes=scopes, redirect_uri=redirect_uri)
+    creds_path = os.path.join(BACKEND_DIR, "credentials.json")
+    return Flow.from_client_secrets_file(creds_path, scopes=scopes, redirect_uri=redirect_uri)
+
+
+def create_hosted_auth_transaction(user_id: str, redirect_uri: str, login_hint: str = None, ttl_seconds: int = 300) -> dict:
+    """Creates a web-server OAuth transaction without starting a local loopback server."""
+    SCOPES = [
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/userinfo.profile",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "openid",
+    ]
+    flow = _build_oauth_flow(SCOPES, redirect_uri)
+    kwargs = {"access_type": "offline", "prompt": "consent"}
+    if login_hint:
+        kwargs["login_hint"] = login_hint
+    auth_url, state = flow.authorization_url(**kwargs)
+
+    tx_id = uuid.uuid4().hex
+    now = time.time()
+    auth_servers[user_id] = {
+        "tx_id": tx_id,
+        "flow": flow,
+        "state": state,
+        "auth_url": auth_url,
+        "status": "pending",
+        "port": None,
+        "created_at": now,
+        "expires_at": now + ttl_seconds,
+        "real_email": None,
+        "error": None,
+        "claimed": False,
+    }
+    return auth_servers[user_id]
+
+
+def complete_hosted_auth_callback(state: str, authorization_response: str) -> tuple:
+    """Validates OAuth state, exchanges authorization code, and stores user credentials."""
+    target_uid = None
+    tx = None
+    for uid, entry in list(auth_servers.items()):
+        if entry.get("state") == state:
+            target_uid = uid
+            tx = entry
+            break
+    if not tx:
+        return False, "Invalid or unknown OAuth state."
+    if tx.get("status") != "pending":
+        return False, "OAuth transaction is no longer pending."
+    if time.time() > tx.get("expires_at", 0):
+        tx["status"] = "expired"
+        tx["error"] = "OAuth transaction expired."
+        return False, "OAuth transaction expired."
+
+    try:
+        flow = tx["flow"]
+        flow.fetch_token(authorization_response=authorization_response)
+        creds = flow.credentials
+
+        os.makedirs(os.path.join(BACKEND_DIR, "tokens"), exist_ok=True)
+        token_path_session = os.path.join(BACKEND_DIR, "tokens", f"{target_uid}_token.json")
+        with open(token_path_session, "w") as token:
+            token.write(creds.to_json())
+
+        profile = get_user_profile(creds)
+        real_email = profile.get("email")
+        if real_email:
+            token_path_real = os.path.join(BACKEND_DIR, "tokens", f"{real_email}_token.json")
+            with open(token_path_real, "w") as token:
+                token.write(creds.to_json())
+            tx["real_email"] = real_email
+
+        tx["status"] = "authenticated"
+        return True, "Authentication successful."
+    except Exception as e:
+        tx["status"] = "failed"
+        tx["error"] = str(e)
+        return False, str(e)

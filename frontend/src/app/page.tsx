@@ -238,7 +238,7 @@ export default function LandingPage() {
               <div className="flex flex-wrap gap-1.5 mt-auto">
                 <span className="text-[9px] bg-neutral-900 px-2 py-0.5 rounded border border-neutral-800 text-neutral-400">FAISS</span>
                 <span className="text-[9px] bg-neutral-900 px-2 py-0.5 rounded border border-neutral-800 text-neutral-400">BM25</span>
-                <span className="text-[9px] bg-neutral-900 px-2 py-0.5 rounded border border-neutral-800 text-neutral-400">MiniLM</span>
+                <span className="text-[9px] bg-neutral-900 px-2 py-0.5 rounded border border-neutral-800 text-neutral-400">Embeddings</span>
               </div>
             </div>
 
@@ -247,7 +247,7 @@ export default function LandingPage() {
               <span className="text-xs font-bold text-indigo-400 mb-1">Phase 04</span>
               <h3 className="text-sm font-bold text-neutral-200 uppercase tracking-wider mb-4">Adaptive Retrieval</h3>
               <p className="text-xs text-neutral-400 leading-relaxed mb-6">
-                Classify queries, apply metadata filters, combine retrieval results through Reciprocal Rank Fusion and rerank relevant passages when required.
+                Classify queries, apply metadata filters, combine retrieval results through Reciprocal Rank Fusion and optionally rerank relevant passages when enabled.
               </p>
               <div className="flex flex-wrap gap-1.5 mt-auto">
                 <span className="text-[9px] bg-neutral-900 px-2 py-0.5 rounded border border-neutral-800 text-neutral-400">Adaptive Routing</span>

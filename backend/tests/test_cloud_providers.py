@@ -60,3 +60,18 @@ def test_config_fingerprint_distinguishes_embedding_providers():
     fp_local = compute_config_fingerprint(embedding_provider="local", embedding_model="all-MiniLM-L6-v2", embedding_dimensions=384)
     fp_gemini = compute_config_fingerprint(embedding_provider="gemini", embedding_model="gemini-embedding-001", embedding_dimensions=768)
     assert fp_local != fp_gemini
+
+
+def test_prepare_demo_index_script_imports_and_runs(monkeypatch, tmp_path):
+    from langchain_core.embeddings import FakeEmbeddings
+    import scripts.prepare_demo_index as pdi
+
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+    monkeypatch.setenv("EMBEDDING_MODEL", "gemini-embedding-001")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "32")
+    monkeypatch.setenv("DEMO_INDEX_PATH", str(tmp_path / "c3_gemini_test"))
+    monkeypatch.setattr(pdi, "get_embeddings", lambda: FakeEmbeddings(size=32))
+
+    pdi.main()
+    assert (tmp_path / "c3_gemini_test" / "index.faiss").exists()
+    assert (tmp_path / "c3_gemini_test" / "index_manifest.json").exists()

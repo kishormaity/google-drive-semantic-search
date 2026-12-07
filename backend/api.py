@@ -9,8 +9,8 @@ import base64
 import requests
 from datetime import datetime
 from typing import Dict, List, Optional
-from fastapi import FastAPI, HTTPException, Body, Header
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Body, Header, Request
+from fastapi.responses import StreamingResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -231,9 +231,14 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
         if existing_tx and existing_tx.get("status") == "pending" and time.time() < existing_tx.get("expires_at", 0):
             tx = existing_tx
         else:
-            port = get_free_port()
+            oauth_redirect = os.getenv("OAUTH_REDIRECT_URI", "").strip()
             login_hint_val = user_id if "@" in user_id else None
-            tx = run_background_auth_server(user_id, port, login_hint=login_hint_val)
+            if oauth_redirect:
+                from auth import create_hosted_auth_transaction
+                tx = create_hosted_auth_transaction(user_id, oauth_redirect, login_hint=login_hint_val)
+            else:
+                port = get_free_port()
+                tx = run_background_auth_server(user_id, port, login_hint=login_hint_val)
         return {
             "success": False,
             "requires_auth": True,
@@ -271,9 +276,9 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
                 sessions[real_email] = {"status": "indexing"}
                 try:
                     from chunking import chunk_documents
+                    from embeddings_provider import get_embeddings
                     from sync_manager import compute_config_fingerprint, save_manifest_atomic
                     from langchain_community.vectorstores import FAISS
-                    from langchain_huggingface import HuggingFaceEmbeddings
 
                     docs = load_documents(real_email)
                     chunks = chunk_documents(
@@ -283,17 +288,22 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
                         chunk_overlap=48,
                         contextual_enrichment=True,
                     )
-                    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+                    embeddings = get_embeddings()
                     vectorstore = FAISS.from_documents(chunks, embeddings)
                     os.makedirs(index_path, exist_ok=True)
                     vectorstore.save_local(index_path)
 
+                    emb_provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+                    emb_model = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001" if emb_provider == "gemini" else "sentence-transformers/all-MiniLM-L6-v2")
+                    emb_dims = int(os.getenv("EMBEDDING_DIMENSIONS", "768" if emb_provider == "gemini" else "384"))
                     cfg_fp = compute_config_fingerprint(
-                        embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+                        embedding_model=emb_model,
                         chunking_strategy="structure_aware",
                         chunk_size=192,
                         chunk_overlap=48,
                         contextual_enrichment=True,
+                        embedding_provider=emb_provider,
+                        embedding_dimensions=emb_dims,
                     )
                     save_manifest_atomic(
                         os.path.join(index_path, "index_manifest.json"),
@@ -323,6 +333,30 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
     except Exception as e:
         print(f"[API_LOGIN] Exception occurred during login: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
+
+
+@app.get("/api/auth/callback", response_class=HTMLResponse)
+def auth_callback(request: Request, state: str = "", error: str = ""):
+    """Hosted web-server OAuth callback endpoint."""
+    if error:
+        return HTMLResponse(
+            content=f"<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Cancelled</h3><p>{error}</p></body></html>",
+            status_code=400,
+        )
+    from auth import complete_hosted_auth_callback
+    auth_url_resp = str(request.url)
+    if auth_url_resp.startswith("http://") and os.getenv("OAUTH_REDIRECT_URI", "").startswith("https://"):
+        auth_url_resp = "https://" + auth_url_resp[len("http://"):]
+    ok, msg = complete_hosted_auth_callback(state, auth_url_resp)
+    if ok:
+        return HTMLResponse(
+            content="<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Successful!</h3><p>This window will close automatically...</p><script>setTimeout(function(){window.close();},500);</script></body></html>",
+            status_code=200,
+        )
+    return HTMLResponse(
+        content=f"<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Failed</h3><p>{msg}</p></body></html>",
+        status_code=400,
+    )
 
 
 @app.get("/api/auth/status")
@@ -591,7 +625,7 @@ def sync_drive(req: LoginRequest, authorization: Optional[str] = Header(default=
         raise HTTPException(status_code=403, detail="Drive synchronization is disabled in demo mode.")
     user_id = verify_session_access(req.email, authorization)
     from drive_loader import list_drive_files
-    from langchain_huggingface import HuggingFaceEmbeddings
+    from embeddings_provider import get_embeddings
     from langchain_google_community import GoogleDriveLoader
     from main import authenticate_drive
     from sync_manager import reconcile_and_sync
@@ -613,7 +647,7 @@ def sync_drive(req: LoginRequest, authorization: Optional[str] = Header(default=
         return "\n\n".join(d.page_content for d in docs) if docs else None
 
     index_path = os.path.join(BACKEND_DIR, "user_data", user_id, "faiss_index")
-    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    embeddings = get_embeddings()
     vs, stats = reconcile_and_sync(drive_files, _fetch_text, index_path, embeddings)
     if vs is not None:
         sessions[user_id] = {"vectorstore": vs, "status": "ready", "config": default_config.copy()}

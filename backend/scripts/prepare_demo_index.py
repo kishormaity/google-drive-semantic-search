@@ -6,11 +6,12 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
+from langchain_core.documents import Document
+from langchain_community.vectorstores import FAISS
 from chunking import chunk_documents
 from embeddings_provider import get_embeddings
-from evaluation.dataset import load_corpus_manifest, load_corpus_documents
+from evaluation.dataset import load_corpus_manifest
 from sync_manager import compute_config_fingerprint, load_manifest, save_manifest_atomic
-from langchain_community.vectorstores import FAISS
 
 
 def main():
@@ -38,7 +39,24 @@ def main():
 
     dataset_dir = os.path.join(BACKEND_DIR, "evaluation", "datasets", "v1")
     manifest = load_corpus_manifest(dataset_dir)
-    docs = load_corpus_documents(dataset_dir, manifest)
+    docs = []
+    for entry in manifest.documents:
+        fpath = os.path.join(dataset_dir, entry.relative_path)
+        with open(fpath, "r", encoding="utf-8") as f:
+            text = f.read()
+        docs.append(
+            Document(
+                page_content=text,
+                metadata={
+                    "file_id": entry.document_id,
+                    "file_name": entry.filename,
+                    "file_type": "text/markdown",
+                    "folder": entry.document_category,
+                    "source_url": entry.source_url or "",
+                },
+            )
+        )
+
     chunks = chunk_documents(
         docs,
         strategy="structure_aware",
