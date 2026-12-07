@@ -29,34 +29,56 @@ flowchart TD
 - **Polished Streaming UI**: Next.js 16 + React 19 + Tailwind CSS 4 + Zustand with batched SSE rendering, document-grouped citations, and Markdown/GFM tables.
 - **Synthetic Demo Mode**: Isolated read-only synthetic index with per-session conversation isolation.
 
-## Local Installation
+## Evaluation Results (Held-Out Test Split, 17 Queries / 20-Document Synthetic Corpus)
 
-### Backend
+| Metric | Baseline (`g0_baseline_test`) | Final Adaptive RAG (`g9_final_adaptive_test`) |
+| --- | --- | --- |
+| MRR | 0.8222 | **0.8667** |
+| Recall@5 | 0.8667 | **0.9333** |
+| Hit Rate@5 | 0.8667 | **1.0000** |
+| NDCG@5 | 0.8251 | **0.8555** |
+| Recall@10 | 0.8667 | **0.9667** |
+| p50 Latency | 69.32 ms | 359.70 ms |
+
+> Retrieval quality improved across all ranking metrics on the held-out test split, with CPU cross-encoder reranking trading higher p50 latency (`359.70 ms` vs `69.32 ms`) for better evidence ranking. See [Evaluation Details](docs/EVALUATION.md).
+
+## Local Installation & Modes
+
+### 1. Environment Variables (`backend/.env`)
+Copy `backend/.env.example` to `backend/.env`:
+- `APP_MODE`: `demo` (synthetic corpus) or `personal` (Google Drive OAuth)
+- `SESSION_SECRET`: Strong random secret for HMAC-SHA256 session tokens
+- `GROQ_API_KEY` / `GEMINI_API_KEY`: Primary/fallback LLM API keys
+- `ENFORCE_AUTH`: Automatically enforced (`true`) in `personal` mode
+
+### 2. Backend Startup
 ```bash
 cd backend
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-# Configure backend/.env (see .env.example)
 uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-### Frontend
+### 3. Frontend Startup
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
+### 4. Personal Google Drive Mode
+1. Enable the **Google Drive API** in Google Cloud Console and configure an **OAuth 2.0 Desktop/Loopback** client.
+2. Download `credentials.json` to `backend/credentials.json` and add your Google account(s) as **Test Users** on the OAuth consent screen.
+3. Set `APP_MODE=personal` in `backend/.env` and sign in at `http://localhost:3000/login`.
+
 ## Testing
-```bash
-cd backend
-.venv\Scripts\python.exe -m pytest -q
-```
-```bash
-cd frontend
-npm run build
-```
+- **Backend (`.\.venv\Scripts\python.exe -m pytest -q`)**: **63 passed** (multi-tenant isolation, OAuth lifecycle, inventory/identity, retrieval, citation validation, and sync tests using mocked Drive/LLM providers).
+- **Frontend (`npm run build`)**: TypeScript check and Next.js production build passed (7/7 static pages).
+
+## Known Limitations
+- Installed-app loopback OAuth (`http://localhost:<port>/`) is intended for local development; public multi-user cloud hosting requires a registered web-server OAuth callback URL and rate limiting.
+- Google Drive permission revocation is reflected on the next `/api/sync` run rather than in real time.
 
 ## Documentation
 - [Architecture](docs/ARCHITECTURE.md)
