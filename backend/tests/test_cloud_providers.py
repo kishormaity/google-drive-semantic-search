@@ -97,3 +97,40 @@ def test_chunk_documents_gemini_mode_does_not_require_transformers(monkeypatch):
     )
     assert len(chunks) >= 1
     assert chunks[0].metadata["file_id"] == "f1"
+
+
+def test_personal_login_empty_drive_does_not_raise_index_error(monkeypatch, tmp_path):
+    import time
+    from fastapi.testclient import TestClient
+    import api
+    import auth
+
+    monkeypatch.setenv("APP_MODE", "personal")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+    monkeypatch.setenv("SESSION_SECRET", "test-secret")
+    monkeypatch.setattr(api, "BACKEND_DIR", str(tmp_path))
+    api.sessions.clear()
+    auth.auth_servers.clear()
+    auth.auth_servers["empty@example.com"] = {
+        "tx_id": "tx_empty",
+        "state": "s_empty",
+        "auth_url": "https://accounts.google.com/o/oauth2/auth?state=s_empty",
+        "status": "authenticated",
+        "port": None,
+        "created_at": time.time(),
+        "expires_at": time.time() + 300,
+        "real_email": "empty@example.com",
+        "error": None,
+        "claimed": False,
+    }
+
+    monkeypatch.setattr("main.authenticate_drive", lambda uid, run_server=False: object())
+    monkeypatch.setattr(api, "get_user_profile", lambda creds: {"email": "empty@example.com", "name": "Empty User", "sub": "sub_empty"})
+    monkeypatch.setattr(api, "load_documents", lambda uid: [])
+
+    client = TestClient(api.app)
+    r = client.post("/api/login", json={"email": "empty@example.com", "tx_id": "tx_empty"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["success"] is True
+    assert "session_token" in data

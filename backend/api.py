@@ -288,33 +288,42 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
                         chunk_size=192,
                         chunk_overlap=48,
                         contextual_enrichment=True,
-                    )
-                    embeddings = get_embeddings()
-                    vectorstore = FAISS.from_documents(chunks, embeddings)
-                    os.makedirs(index_path, exist_ok=True)
-                    vectorstore.save_local(index_path)
+                    ) if docs else []
+                    print(f"[API_LOGIN] Ingestion counts for {real_email}: docs={len(docs)}, chunks={len(chunks)}")
+                    if not chunks:
+                        sessions[real_email] = {
+                            "vectorstore": None,
+                            "status": "ready",
+                            "empty_workspace": True,
+                            "config": default_config.copy(),
+                        }
+                    else:
+                        embeddings = get_embeddings()
+                        vectorstore = FAISS.from_documents(chunks, embeddings)
+                        os.makedirs(index_path, exist_ok=True)
+                        vectorstore.save_local(index_path)
 
-                    emb_provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
-                    emb_model = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001" if emb_provider == "gemini" else "sentence-transformers/all-MiniLM-L6-v2")
-                    emb_dims = int(os.getenv("EMBEDDING_DIMENSIONS", "768" if emb_provider == "gemini" else "384"))
-                    cfg_fp = compute_config_fingerprint(
-                        embedding_model=emb_model,
-                        chunking_strategy="structure_aware",
-                        chunk_size=192,
-                        chunk_overlap=48,
-                        contextual_enrichment=True,
-                        embedding_provider=emb_provider,
-                        embedding_dimensions=emb_dims,
-                    )
-                    save_manifest_atomic(
-                        os.path.join(index_path, "index_manifest.json"),
-                        {"schema_version": "1.0", "config_fingerprint": cfg_fp, "documents": {}},
-                    )
-                    sessions[real_email] = {
-                        "vectorstore": vectorstore,
-                        "status": "ready",
-                        "config": default_config.copy()
-                    }
+                        emb_provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+                        emb_model = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001" if emb_provider == "gemini" else "sentence-transformers/all-MiniLM-L6-v2")
+                        emb_dims = int(os.getenv("EMBEDDING_DIMENSIONS", "768" if emb_provider == "gemini" else "384"))
+                        cfg_fp = compute_config_fingerprint(
+                            embedding_model=emb_model,
+                            chunking_strategy="structure_aware",
+                            chunk_size=192,
+                            chunk_overlap=48,
+                            contextual_enrichment=True,
+                            embedding_provider=emb_provider,
+                            embedding_dimensions=emb_dims,
+                        )
+                        save_manifest_atomic(
+                            os.path.join(index_path, "index_manifest.json"),
+                            {"schema_version": "1.0", "config_fingerprint": cfg_fp, "documents": {}},
+                        )
+                        sessions[real_email] = {
+                            "vectorstore": vectorstore,
+                            "status": "ready",
+                            "config": default_config.copy()
+                        }
                 except Exception as e:
                     if real_email in sessions:
                         del sessions[real_email]
