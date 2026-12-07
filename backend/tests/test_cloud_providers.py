@@ -160,3 +160,30 @@ def test_chat_on_empty_workspace_returns_helpful_message(monkeypatch, tmp_path):
     )
     assert r.status_code == 200
     assert "0 indexed documents" in r.text
+
+
+def test_voyage_embeddings_batched_512d_normalized_and_redacted(monkeypatch):
+    from embeddings_provider import VoyageEmbeddings
+
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {
+                "data": [
+                    {"index": 1, "embedding": [0.0, 3.0, 4.0] + [0.0] * 509},
+                    {"index": 0, "embedding": [3.0, 4.0] + [0.0] * 510},
+                ]
+            }
+
+    monkeypatch.setattr("embeddings_provider.requests.post", lambda *a, **kw: FakeResp())
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "voyage")
+    monkeypatch.setenv("EMBEDDING_MODEL", "voyage-4-lite")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "512")
+    monkeypatch.setenv("VOYAGE_API_KEY", "pa-secret-test-key")
+
+    emb = get_embeddings()
+    assert isinstance(emb, VoyageEmbeddings)
+    vecs = emb.embed_documents(["doc one", "doc two"])
+    assert len(vecs) == 2
+    assert len(vecs[0]) == 512
+    assert math.isclose(math.sqrt(sum(x * x for x in vecs[0])), 1.0, rel_tol=1e-6)

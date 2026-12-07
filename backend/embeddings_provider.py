@@ -85,8 +85,12 @@ class GeminiEmbeddings(Embeddings):
 
 
 def get_embeddings() -> Embeddings:
-    """Factory returning local HuggingFaceEmbeddings or hosted GeminiEmbeddings."""
+    """Factory returning local HuggingFaceEmbeddings, hosted GeminiEmbeddings, or hosted VoyageEmbeddings."""
     provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+    if provider == "voyage":
+        model = os.getenv("EMBEDDING_MODEL", "voyage-4-lite")
+        dims = int(os.getenv("EMBEDDING_DIMENSIONS", "512"))
+        return VoyageEmbeddings(model=model, dimensions=dims)
     if provider == "gemini":
         model = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
         dims = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
@@ -96,3 +100,92 @@ def get_embeddings() -> Embeddings:
         model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
         return HuggingFaceEmbeddings(model_name=model)
     raise ValueError(f"Unsupported EMBEDDING_PROVIDER: {provider}")
+
+
+class VoyageEmbeddings(Embeddings):
+    """Hosted Voyage AI embeddings via REST API with batching, input_type, output_dimension, and L2 normalization."""
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: str = "voyage-4-lite",
+        dimensions: int = 512,
+        timeout: int = 20,
+        max_retries: int = 2,
+        batch_size: int = 32,
+    ):
+        self.api_key = api_key or os.getenv("VOYAGE_API_KEY", "")
+        if not self.api_key:
+            raise ValueError("VOYAGE_API_KEY is required when EMBEDDING_PROVIDER=voyage.")
+        self.model = model
+        self.dimensions = dimensions
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.batch_size = batch_size
+
+    def _embed_batch(self, texts: List[str], input_type: str) -> List[List[float]]:
+        cleaned = [(t or "").strip() for t in texts]
+        if any(not c for c in cleaned):
+            raise ValueError(f"Cannot embed empty text (model={self.model}, input_type={input_type}).")
+        url = "https://api.voyageai.com/v1/embeddings"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "input": cleaned,
+            "model": self.model,
+            "input_type": input_type,
+            "output_dimension": self.dimensions,
+            "output_dtype": "float",
+        }
+        last_err = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                resp = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                if resp.status_code >= 400:
+                    err_msg = resp.text[:300]
+                    try:
+                        err_msg = resp.json().get("detail", err_msg)
+                    except Exception:
+                        pass
+                    err_msg = str(err_msg).replace(self.api_key, "***")
+                    raise RuntimeError(
+                        f"Voyage embedding HTTP {resp.status_code} "
+                        f"[model={self.model}, input_type={input_type}, dims={self.dimensions}]: {err_msg}"
+                    )
+                data = resp.json().get("data", [])
+                if len(data) != len(cleaned):
+                    raise ValueError(f"Expected {len(cleaned)} embeddings, got {len(data)}.")
+                data.sort(key=lambda item: item.get("index", 0))
+                out: List[List[float]] = []
+                for item in data:
+                    vec = [float(v) for v in item["embedding"]]
+                    if len(vec) != self.dimensions:
+                        raise ValueError(f"Expected {self.dimensions} dimensions, got {len(vec)}.")
+                    if not all(math.isfinite(v) for v in vec):
+                        raise ValueError("Non-finite value in Voyage embedding vector.")
+                    out.append(_l2_normalize(vec))
+                return out
+            except RuntimeError:
+                raise
+            except Exception as e:
+                last_err = e
+                if attempt < self.max_retries:
+                    time.sleep(0.5 * (attempt + 1))
+        safe_err = str(last_err).replace(self.api_key, "***") if self.api_key else str(last_err)
+        raise RuntimeError(f"Voyage embedding failed: {safe_err}")
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        results: List[List[float]] = []
+        for i in range(0, len(texts), self.batch_size):
+            results.extend(self._embed_batch(texts[i:i + self.batch_size], "document"))
+        return results
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._embed_batch([text], "query")[0]
