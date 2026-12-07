@@ -85,8 +85,14 @@ class GeminiEmbeddings(Embeddings):
 
 
 def get_embeddings() -> Embeddings:
-    """Factory returning local HuggingFaceEmbeddings, hosted GeminiEmbeddings, or hosted VoyageEmbeddings."""
+    """Factory returning local, gemini, voyage, or onnx (FastEmbed) embeddings."""
     provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+    if provider == "onnx":
+        model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+        dims = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
+        threads = int(os.getenv("ONNX_THREADS", "1"))
+        batch_size = int(os.getenv("ONNX_EMBED_BATCH_SIZE", "8"))
+        return FastEmbedEmbeddings(model=model, dimensions=dims, threads=threads, batch_size=batch_size)
     if provider == "voyage":
         model = os.getenv("EMBEDDING_MODEL", "voyage-4-lite")
         dims = int(os.getenv("EMBEDDING_DIMENSIONS", "512"))
@@ -189,3 +195,57 @@ class VoyageEmbeddings(Embeddings):
 
     def embed_query(self, text: str) -> List[float]:
         return self._embed_batch([text], "query")[0]
+
+
+_ONNX_EMB_LOCK = None
+_ONNX_EMB_CACHE = {}
+
+
+def _get_onnx_lock():
+    global _ONNX_EMB_LOCK
+    if _ONNX_EMB_LOCK is None:
+        import threading
+        _ONNX_EMB_LOCK = threading.Lock()
+    return _ONNX_EMB_LOCK
+
+
+class FastEmbedEmbeddings(Embeddings):
+    """Thread-safe, single-process ONNX embeddings via FastEmbed (no PyTorch/Transformers)."""
+
+    def __init__(
+        self,
+        model: str = "sentence-transformers/all-MiniLM-L6-v2",
+        dimensions: int = 384,
+        threads: int = 1,
+        batch_size: int = 8,
+    ):
+        self.model = model
+        self.dimensions = dimensions
+        self.threads = threads
+        self.batch_size = batch_size
+
+    def _get_model(self):
+        key = (self.model, self.threads)
+        if key not in _ONNX_EMB_CACHE:
+            with _get_onnx_lock():
+                if key not in _ONNX_EMB_CACHE:
+                    from fastembed import TextEmbedding
+                    _ONNX_EMB_CACHE[key] = TextEmbedding(model_name=self.model, threads=self.threads)
+        return _ONNX_EMB_CACHE[key]
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        model = self._get_model()
+        out: List[List[float]] = []
+        for vec in model.embed(texts, batch_size=self.batch_size):
+            fvec = [float(v) for v in vec]
+            if len(fvec) != self.dimensions:
+                raise ValueError(f"Expected {self.dimensions} dimensions, got {len(fvec)}.")
+            if not all(math.isfinite(v) for v in fvec):
+                raise ValueError("Non-finite value in ONNX embedding vector.")
+            out.append(_l2_normalize(fvec))
+        return out
+
+    def embed_query(self, text: str) -> List[float]:
+        return self.embed_documents([text])[0]

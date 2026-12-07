@@ -1,9 +1,12 @@
 import os
+import threading
 from typing import List, Optional, Tuple
 import requests
 from langchain_core.documents import Document
 
 _RERANKER_CACHE = {}
+_ONNX_RERANKER_CACHE = {}
+_ONNX_RERANKER_LOCK = threading.Lock()
 
 
 def get_cross_encoder(model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"):
@@ -11,6 +14,16 @@ def get_cross_encoder(model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"):
         from sentence_transformers import CrossEncoder
         _RERANKER_CACHE[model_name] = CrossEncoder(model_name)
     return _RERANKER_CACHE[model_name]
+
+
+def get_onnx_cross_encoder(model_name: str = "Xenova/ms-marco-MiniLM-L-6-v2", threads: int = 1):
+    key = (model_name, threads)
+    if key not in _ONNX_RERANKER_CACHE:
+        with _ONNX_RERANKER_LOCK:
+            if key not in _ONNX_RERANKER_CACHE:
+                from fastembed.rerank.cross_encoder import TextCrossEncoder
+                _ONNX_RERANKER_CACHE[key] = TextCrossEncoder(model_name=model_name, threads=threads)
+    return _ONNX_RERANKER_CACHE[key]
 
 
 class CrossEncoderReranker:
@@ -53,6 +66,16 @@ class CrossEncoderReranker:
         if self.provider == "none":
             return [(d, None) for d in candidates[:top_k]], False, "reranker_disabled"
         try:
+            if self.provider == "onnx":
+                threads = int(os.getenv("ONNX_THREADS", "1"))
+                batch_size = int(os.getenv("ONNX_RERANK_BATCH_SIZE", "4"))
+                onnx_model = self.model_name if "Xenova/" in self.model_name else "Xenova/ms-marco-MiniLM-L-6-v2"
+                rr = get_onnx_cross_encoder(onnx_model, threads=threads)
+                texts = [(d.metadata.get("original_text") or d.page_content)[:1500] for d in candidates]
+                scores = list(rr.rerank(query, texts, batch_size=batch_size))
+                scored = list(zip(candidates, [float(s) for s in scores]))
+                scored.sort(key=lambda x: (-x[1], str(x[0].metadata.get("chunk_id", ""))))
+                return scored[:top_k], True, None
             if self.provider == "hosted":
                 return self._rerank_hosted(query, candidates, top_k), True, None
             model = get_cross_encoder(self.model_name)
