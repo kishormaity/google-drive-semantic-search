@@ -1,6 +1,7 @@
 # api.py
 import hmac
 import hashlib
+import html
 import os
 import json
 import uuid
@@ -337,11 +338,21 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
 
 @app.get("/api/auth/callback", response_class=HTMLResponse)
 def auth_callback(request: Request, state: str = "", error: str = ""):
-    """Hosted web-server OAuth callback endpoint."""
+    """Hosted web-server OAuth callback endpoint with escaped output and security headers."""
+    sec_headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        "Pragma": "no-cache",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
+    }
     if error:
+        safe_err = html.escape(error, quote=True)
         return HTMLResponse(
-            content=f"<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Cancelled</h3><p>{error}</p></body></html>",
+            content=f"<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Cancelled</h3><p>{safe_err}</p></body></html>",
             status_code=400,
+            headers=sec_headers,
         )
     from auth import complete_hosted_auth_callback
     auth_url_resp = str(request.url)
@@ -352,11 +363,30 @@ def auth_callback(request: Request, state: str = "", error: str = ""):
         return HTMLResponse(
             content="<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Successful!</h3><p>This window will close automatically...</p><script>setTimeout(function(){window.close();},500);</script></body></html>",
             status_code=200,
+            headers=sec_headers,
         )
+    safe_msg = html.escape(msg, quote=True)
     return HTMLResponse(
-        content=f"<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Failed</h3><p>{msg}</p></body></html>",
+        content=f"<html><body style='font-family:sans-serif;text-align:center;margin-top:50px;background:#0a0a0a;color:#fff'><h3>Authentication Failed</h3><p>{safe_msg}</p></body></html>",
         status_code=400,
+        headers=sec_headers,
     )
+
+
+@app.get("/google{verification_id}.html", response_class=HTMLResponse)
+def google_site_verification(verification_id: str):
+    """Serves a Google Search Console HTML verification file if configured via env or backend/."""
+    if not verification_id.isalnum():
+        raise HTTPException(status_code=404, detail="Not found.")
+    filename = f"google{verification_id}.html"
+    env_filename = os.getenv("GOOGLE_SITE_VERIFICATION_FILE", "").strip()
+    if env_filename and env_filename == filename:
+        return HTMLResponse(content=f"google-site-verification: {filename}", status_code=200)
+    local_path = os.path.join(BACKEND_DIR, filename)
+    if os.path.isfile(local_path):
+        with open(local_path, "r", encoding="utf-8") as f:
+            return HTMLResponse(content=f.read(), status_code=200)
+    raise HTTPException(status_code=404, detail="Not found.")
 
 
 @app.get("/api/auth/status")
