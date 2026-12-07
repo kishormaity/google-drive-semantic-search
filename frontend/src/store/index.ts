@@ -48,13 +48,11 @@ export const useAuthStore = create<AuthState>()(
           }
           
           if (res.requires_auth && res.auth_url) {
-            console.log("[useAuthStore.login] Authentication required. URL:", res.auth_url);
             const width = 500;
             const height = 650;
             const left = window.screen.width / 2 - width / 2;
             const top = window.screen.height / 2 - height / 2;
-            
-            console.log("[useAuthStore.login] Opening popup window...");
+
             const popup = window.open(
               res.auth_url,
               'Google OAuth',
@@ -62,7 +60,6 @@ export const useAuthStore = create<AuthState>()(
             );
             
             if (!popup) {
-              console.error("[useAuthStore.login] Popup failed to open. Possibly blocked by popup blocker.");
               set({ isLoading: false, error: 'Popup blocked. Please allow popups for this site.' });
               return false;
             }
@@ -72,14 +69,9 @@ export const useAuthStore = create<AuthState>()(
               let isResolved = false;
               let pollCount = 0;
               const maxPolls = 160; // 160 * 1.5s = 240s (4 minutes) max login timeout
-              console.log("[useAuthStore.login] Started polling Promise context.");
 
               const handleSuccess = (successRes: any) => {
-                if (isResolved) {
-                  console.log("[useAuthStore.login] handleSuccess ignored - already resolved.");
-                  return;
-                }
-                console.log("[useAuthStore.login] handleSuccess triggered! Auth successful. User:", successRes.email);
+                if (isResolved) return;
                 isResolved = true;
                 clearInterval(pollInterval);
                 if (successRes.session_token) {
@@ -87,9 +79,7 @@ export const useAuthStore = create<AuthState>()(
                 }
                 try {
                   popup?.close();
-                } catch (e) {
-                  console.log("[useAuthStore.login] Could not close popup:", e);
-                }
+                } catch {}
                 set({
                   isAuthenticated: true,
                   user: {
