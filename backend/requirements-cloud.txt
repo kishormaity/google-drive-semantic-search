@@ -17,3 +17,4 @@ google-auth-oauthlib>=1.2.0
 google-api-python-client>=2.125.0
 langchain-google-community>=2.0.0
 langchain-google-genai>=2.0.0
+PyPDF2>=3.0.0
