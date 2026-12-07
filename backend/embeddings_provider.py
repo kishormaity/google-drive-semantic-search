@@ -56,7 +56,8 @@ class GeminiEmbeddings(Embeddings):
                 last_err = e
                 if attempt < self.max_retries:
                     time.sleep(0.5 * (attempt + 1))
-        raise RuntimeError(f"Gemini embedding failed: {last_err}")
+        safe_err = str(last_err).replace(self.api_key, "***") if self.api_key else str(last_err)
+        raise RuntimeError(f"Gemini embedding failed: {safe_err}")
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         return [self._embed_one(t, "RETRIEVAL_DOCUMENT") for t in texts]
