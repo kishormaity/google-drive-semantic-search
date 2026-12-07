@@ -73,6 +73,7 @@ def list_drive_files(user_id="default"):
         ]
         
         supported_files = [f for f in all_files if f.get('mimeType') in supported_types]
+        print(f"[DRIVE_LIST] total_discovered={len(all_files)}, supported={len(supported_files)}, unsupported={len(all_files) - len(supported_files)}")
         
         # Group files by type
         files_by_type = {}
