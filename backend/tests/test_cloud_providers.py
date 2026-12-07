@@ -134,3 +134,29 @@ def test_personal_login_empty_drive_does_not_raise_index_error(monkeypatch, tmp_
     data = r.json()
     assert data["success"] is True
     assert "session_token" in data
+
+
+def test_chat_on_empty_workspace_returns_helpful_message(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    import api
+
+    monkeypatch.setenv("APP_MODE", "personal")
+    monkeypatch.setenv("SESSION_SECRET", "test-secret")
+    monkeypatch.setattr(api, "BACKEND_DIR", str(tmp_path))
+    api.sessions.clear()
+    api.sessions["empty@example.com"] = {
+        "vectorstore": None,
+        "status": "ready",
+        "empty_workspace": True,
+        "config": api.default_config.copy(),
+    }
+    token = api._sign_session_token("empty@example.com", mode="personal")
+    client = TestClient(api.app)
+
+    r = client.post(
+        "/api/chat",
+        json={"email": "empty@example.com", "query": "What files do I have?", "conversation_id": "c_empty"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 200
+    assert "0 indexed documents" in r.text

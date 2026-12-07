@@ -436,7 +436,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await get().loadConversations(email);
     } catch (e: any) {
       flushChunk();
-      set({ error: e.message || 'Streaming failed', isStreaming: false });
+      const current = get().currentConversation;
+      if (current) {
+        const msgs = [...current.messages];
+        const lastIdx = msgs.length - 1;
+        if (lastIdx >= 0 && msgs[lastIdx].role === 'assistant' && !msgs[lastIdx].content.trim()) {
+          msgs[lastIdx] = {
+            ...msgs[lastIdx],
+            content: e?.message || 'Unable to generate a response. Please try again.',
+          };
+          set({ currentConversation: { ...current, messages: msgs } });
+        }
+      }
+      set({ error: e.message || 'Streaming failed', isStreaming: false, abortController: null });
     }
   },
 

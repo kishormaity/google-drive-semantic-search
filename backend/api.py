@@ -559,7 +559,17 @@ async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=N
         latest_sources = []
         prior_history = conv["messages"][:-1]
         try:
-            inventory = _extract_tenant_inventory(vectorstore)
+            if vectorstore is None:
+                msg = (
+                    "Your workspace currently has **0 indexed documents**. "
+                    "Please ensure your Google Drive contains supported files (PDF, DOCX, TXT, MD, Google Docs/Sheets/Slides) and try syncing again."
+                )
+                yield f"data: {json.dumps({'sources': [], 'trace': {'intent': 'EMPTY_WORKSPACE'}})}\n\n"
+                accumulated.append(msg)
+                yield f"data: {json.dumps({'text': msg})}\n\n"
+                yield f"data: {json.dumps({'done': True})}\n\n"
+            else:
+                inventory = _extract_tenant_inventory(vectorstore)
             if _is_inventory_query(req.query):
                 trace = {"intent": "DOCUMENT_INVENTORY", "retrieval_mode": "metadata_inventory"}
                 yield f"data: {json.dumps({'sources': [], 'trace': trace})}\n\n"
