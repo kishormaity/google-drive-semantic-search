@@ -75,3 +75,25 @@ def test_prepare_demo_index_script_imports_and_runs(monkeypatch, tmp_path):
     pdi.main()
     assert (tmp_path / "c3_gemini_test" / "index.faiss").exists()
     assert (tmp_path / "c3_gemini_test" / "index_manifest.json").exists()
+
+
+def test_chunk_documents_gemini_mode_does_not_require_transformers(monkeypatch):
+    from chunking import chunk_documents, get_tokenizer
+
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+    assert get_tokenizer() is None
+    docs = [
+        Document(
+            page_content="# Section 1\n\nThis is a test document for Gemini cloud mode chunking.",
+            metadata={"file_id": "f1", "file_name": "test.md"},
+        )
+    ]
+    chunks = chunk_documents(
+        docs,
+        strategy="structure_aware",
+        chunk_size=192,
+        chunk_overlap=48,
+        contextual_enrichment=True,
+    )
+    assert len(chunks) >= 1
+    assert chunks[0].metadata["file_id"] == "f1"

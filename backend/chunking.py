@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 from typing import Dict, List, Optional
 from langchain_core.documents import Document
@@ -8,9 +9,14 @@ _TOKENIZER_CACHE = {}
 
 
 def get_tokenizer(model_name: str = "sentence-transformers/all-MiniLM-L6-v2"):
+    if os.getenv("EMBEDDING_PROVIDER", "local").strip().lower() != "local":
+        return None
     if model_name not in _TOKENIZER_CACHE:
-        from transformers import AutoTokenizer
-        _TOKENIZER_CACHE[model_name] = AutoTokenizer.from_pretrained(model_name)
+        try:
+            from transformers import AutoTokenizer
+            _TOKENIZER_CACHE[model_name] = AutoTokenizer.from_pretrained(model_name)
+        except ImportError:
+            return None
     return _TOKENIZER_CACHE[model_name]
 
 
