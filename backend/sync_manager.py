@@ -22,8 +22,10 @@ def compute_config_fingerprint(
     chunk_size: int = 800,
     chunk_overlap: int = 300,
     contextual_enrichment: bool = False,
+    embedding_provider: str = "local",
+    embedding_dimensions: int = 384,
 ) -> str:
-    raw = f"{embedding_model}|{chunking_strategy}|{chunk_size}|{chunk_overlap}|{contextual_enrichment}"
+    raw = f"{embedding_provider}|{embedding_model}|{embedding_dimensions}|{chunking_strategy}|{chunk_size}|{chunk_overlap}|{contextual_enrichment}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

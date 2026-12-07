@@ -2,7 +2,7 @@
 import os
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
-from langchain_huggingface import HuggingFaceEmbeddings
+from embeddings_provider import get_embeddings
 from config import BACKEND_DIR
 
 def load_or_create_vectorstore(documents=None, user_id="default", use_existing=False, chunk_size=800, chunk_overlap=300):

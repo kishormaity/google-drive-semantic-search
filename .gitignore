@@ -21,3 +21,4 @@ backend/user_data/
 # Generated Evaluation Indexes
 artifacts/evaluation/indexes/
 backend/artifacts/evaluation/indexes/
+.venv-cloud/

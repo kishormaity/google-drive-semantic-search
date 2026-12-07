@@ -22,9 +22,10 @@ from config import BACKEND_DIR
 app = FastAPI(title="Google Drive Semantic Search API")
 
 # Add CORS Middleware to support requests from Next.js (port 3000)
+_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -114,12 +115,14 @@ def get_user_vectorstore(user_id: str):
     """Retrieves or loads the vectorstore for a user session (or isolated demo index in APP_MODE=demo)."""
     if os.getenv("APP_MODE", "personal").lower() == "demo":
         if "demo" not in sessions:
-            demo_idx = os.path.join(BACKEND_DIR, "artifacts", "evaluation", "indexes", "c3_structure_enriched")
+            emb_provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+            default_demo_dir = "c3_gemini_768" if emb_provider == "gemini" else "c3_structure_enriched"
+            demo_idx = os.getenv("DEMO_INDEX_PATH") or os.path.join(BACKEND_DIR, "artifacts", "evaluation", "indexes", default_demo_dir)
             if not os.path.exists(os.path.join(demo_idx, "index.faiss")):
                 raise HTTPException(status_code=503, detail="Demo index not initialized.")
             from langchain_community.vectorstores import FAISS
-            from langchain_huggingface import HuggingFaceEmbeddings
-            emb = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+            from embeddings_provider import get_embeddings
+            emb = get_embeddings()
             vs = FAISS.load_local(demo_idx, emb, allow_dangerous_deserialization=True)
             sessions["demo"] = {"vectorstore": vs, "status": "ready", "config": default_config.copy()}
         return sessions["demo"]["vectorstore"]
