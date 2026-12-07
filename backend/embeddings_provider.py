@@ -33,10 +33,13 @@ class GeminiEmbeddings(Embeddings):
         self.max_retries = max_retries
 
     def _embed_one(self, text: str, task_type: str) -> List[float]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            raise ValueError(f"Cannot embed empty text (model={self.model}, task={task_type}).")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:embedContent?key={self.api_key}"
         payload = {
             "model": f"models/{self.model}",
-            "content": {"parts": [{"text": text}]},
+            "content": {"parts": [{"text": cleaned}]},
             "taskType": task_type,
             "outputDimensionality": self.dimensions,
         }
@@ -47,11 +50,26 @@ class GeminiEmbeddings(Embeddings):
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    err_status = ""
+                    err_msg = resp.text[:300]
+                    try:
+                        err_obj = resp.json().get("error", {})
+                        err_status = err_obj.get("status", "")
+                        err_msg = err_obj.get("message", err_msg)
+                    except Exception:
+                        pass
+                    err_msg = err_msg.replace(self.api_key, "***") if self.api_key else err_msg
+                    raise RuntimeError(
+                        f"Gemini embedding HTTP {resp.status_code} ({err_status}) "
+                        f"[model={self.model}, task={task_type}, dims={self.dimensions}, chars={len(cleaned)}]: {err_msg}"
+                    )
                 values = resp.json()["embedding"]["values"]
                 if len(values) != self.dimensions:
                     raise ValueError(f"Expected {self.dimensions} dimensions, got {len(values)}.")
                 return _l2_normalize([float(v) for v in values])
+            except RuntimeError:
+                raise
             except Exception as e:
                 last_err = e
                 if attempt < self.max_retries:
