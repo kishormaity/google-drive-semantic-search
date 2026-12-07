@@ -23,18 +23,25 @@ export const useAuthStore = create<AuthState>()(
       isLoading: false,
       error: null,
       login: async (email: string) => {
+        if (useAuthStore.getState().isLoading) return false;
         set({ isLoading: true, error: null });
-        console.log("[useAuthStore.login] Initiating login for email input:", email);
+        let popup: Window | null = null;
+        if (typeof window !== 'undefined') {
+          const width = 500;
+          const height = 650;
+          const left = window.screen.width / 2 - width / 2;
+          const top = window.screen.height / 2 - height / 2;
+          popup = window.open('about:blank', 'Google OAuth', `width=${width},height=${height},left=${left},top=${top}`);
+        }
         try {
           const targetEmail = email.trim() || `session-${Math.random().toString(36).substring(2, 9)}`;
-          console.log("[useAuthStore.login] Resolved targetEmail ID:", targetEmail);
-          
-          console.log("[useAuthStore.login] Sending login request to backend...");
           const res = await apiService.login(targetEmail);
-          console.log("[useAuthStore.login] Backend login response:", res);
-          
+
           if (res.success) {
-            console.log("[useAuthStore.login] Login succeeded instantly. Email:", res.email);
+            try { popup?.close(); } catch {}
+            if (res.session_token) {
+              apiService.setSessionToken(res.session_token);
+            }
             set({ 
               isAuthenticated: true, 
               user: { 
@@ -48,21 +55,16 @@ export const useAuthStore = create<AuthState>()(
           }
           
           if (res.requires_auth && res.auth_url) {
-            const width = 500;
-            const height = 650;
-            const left = window.screen.width / 2 - width / 2;
-            const top = window.screen.height / 2 - height / 2;
-
-            const popup = window.open(
-              res.auth_url,
-              'Google OAuth',
-              `width=${width},height=${height},left=${left},top=${top}`
-            );
-            
-            if (!popup) {
+            if (!res.auth_url.startsWith('https://accounts.google.com/')) {
+              try { popup?.close(); } catch {}
+              set({ isLoading: false, error: 'Invalid OAuth authorization URL.' });
+              return false;
+            }
+            if (!popup || popup.closed) {
               set({ isLoading: false, error: 'Popup blocked. Please allow popups for this site.' });
               return false;
             }
+            popup.location.href = res.auth_url;
             
             return new Promise<boolean>((resolve) => {
               let pollInterval: any;
