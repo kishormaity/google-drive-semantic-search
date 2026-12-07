@@ -129,6 +129,15 @@ export default function SignupPage() {
                 </>
               )}
             </button>
+            {isLoading && (
+              <button
+                type="button"
+                onClick={() => useAuthStore.setState({ isLoading: false, error: null })}
+                className="w-full py-2.5 rounded-xl text-xs font-medium text-neutral-400 hover:text-neutral-200 border border-neutral-800 hover:bg-neutral-900 transition-colors cursor-pointer"
+              >
+                Cancel Connection
+              </button>
+            )}
           </form>
 
           {/* Additional links */}

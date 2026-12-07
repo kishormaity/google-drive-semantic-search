@@ -186,6 +186,16 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'drive-search-auth',
+      partialize: (state) => ({
+        isAuthenticated: state.isAuthenticated,
+        user: state.user,
+      }),
+      onRehydrateStorage: () => (state) => {
+        if (state) {
+          state.isLoading = false;
+          state.error = null;
+        }
+      },
     }
   )
 );
