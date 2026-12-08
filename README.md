@@ -84,3 +84,22 @@ npm run dev
 - [Architecture](docs/ARCHITECTURE.md)
 - [Evaluation](docs/EVALUATION.md)
 - [Security](docs/SECURITY.md)
+
+
+## Browser-Based ONNX Inference (Cloud / Low-Memory Mode)
+
+IntelliDocs supports executing both neural models directly inside the user's browser via **Transformers.js 3.7.6** and **ONNX Runtime Web (WASM, `q8` quantization)** inside a dedicated Web Worker:
+
+- **Embedding Model**: `Xenova/all-MiniLM-L6-v2` (384-d, mean pooling, L2 normalized, pinned revision)
+- **Cross-Encoder Reranker**: `Xenova/ms-marco-MiniLM-L-6-v2` (paired tokenization, `q8` WASM, pinned revision)
+- **Browser-Based Ingestion**: `POST /api/ingest/prepare`, `/api/ingest/vectors`, and `/api/ingest/commit` accept browser-generated 384-d vectors with fingerprint validation and atomic FAISS index publication.
+- **Browser-Based Retrieval & SSE Delta Streaming**: `POST /api/chat/prepare` (conversational query rewriting + adaptive routing), `POST /api/chat/retrieve` (FAISS + BM25 + RRF + document-specific metadata filtering), and `POST /api/chat/generate` (validated reranker scores + incremental `{"delta": ...}` SSE streaming).
+- **Deterministic Document Inventory**: Count queries (`"How many documents..."`) return exact unique `file_id` counts; listing queries return a structured Markdown table without invoking embeddings, reranking, or LLM generation.
+- **Verified Benchmarks & Tests**:
+  - Backend `pytest` suite: **82 passed, 0 failed, 0 skipped**
+  - Isolated cloud environment (`backend/requirements-cloud.txt`, no `fastembed` / `torch`): **10 passed**
+  - Local backend RSS with 2,000 chunks: **188.5 MiB** (browser mode)
+- **Production Deployment**:
+  - Render Backend (`EMBEDDING_PROVIDER=browser`, `RERANKER_PROVIDER=browser`): `pip install -r backend/requirements-cloud.txt` / `uvicorn backend.api:app --host 0.0.0.0 --port $PORT`
+  - Vercel Frontend (`NEXT_PUBLIC_INFERENCE_MODE=browser`, `NEXT_PUBLIC_API_URL=https://intellidocs-backend-waf6.onrender.com`)
+- **Known Limitations**: Render free/standard instances use ephemeral disk (indexes/conversations reset on restart without persistent disk); initial browser model download (~25-30 MB) is cached in the browser's Cache API after first load.

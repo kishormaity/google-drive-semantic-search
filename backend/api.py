@@ -264,14 +264,32 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
 
         index_path = os.path.join(BACKEND_DIR, "user_data", real_email, "faiss_index")
         is_new = not os.path.exists(os.path.join(index_path, "index.faiss"))
+        emb_provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+        requires_browser_sync = False
 
-        if real_email not in sessions or sessions[real_email].get("status") != "ready":
+        if emb_provider == "browser" and not is_new:
+            from ingest_manager import BROWSER_EMBEDDING_FINGERPRINT
+            from sync_manager import load_manifest
+            manifest = load_manifest(os.path.join(index_path, "index_manifest.json"))
+            if not manifest or manifest.get("browser_fingerprint") != BROWSER_EMBEDDING_FINGERPRINT:
+                is_new = True
+
+        if real_email not in sessions or sessions[real_email].get("status") != "ready" or (emb_provider == "browser" and is_new):
             if not is_new:
                 vectorstore = load_or_create_vectorstore(documents=None, user_id=real_email, use_existing=True)
                 sessions[real_email] = {
                     "vectorstore": vectorstore,
                     "status": "ready",
                     "config": default_config.copy()
+                }
+            elif emb_provider == "browser":
+                requires_browser_sync = True
+                sessions[real_email] = {
+                    "vectorstore": None,
+                    "status": "ready",
+                    "empty_workspace": True,
+                    "requires_browser_sync": True,
+                    "config": default_config.copy(),
                 }
             else:
                 sessions[real_email] = {"status": "indexing"}
@@ -336,6 +354,7 @@ def login(req: LoginRequest, authorization: Optional[str] = Header(default=None)
             "success": True,
             "email": real_email,
             "isNew": is_new,
+            "requires_browser_sync": requires_browser_sync,
             "name": profile.get("name"),
             "picture": profile.get("picture"),
             "session_token": _sign_session_token(real_email, mode="personal", sub=profile.get("sub")),
@@ -466,6 +485,90 @@ async def rename_conversation(conv_id: str, email: str, req: RenameRequest, auth
     conv["updatedAt"] = datetime.now().isoformat()
     save_conversation(email, conv)
     return conv
+
+def _extract_tenant_inventory(vs) -> List[dict]:
+    if vs is None:
+        return []
+    seen = {}
+    docs_dict = getattr(getattr(vs, "docstore", None), "_dict", {}) or {}
+    for d in docs_dict.values():
+        meta = getattr(d, "metadata", {}) or {}
+        fid = meta.get("file_id") or meta.get("file_name") or meta.get("source")
+        if not fid or fid in seen:
+            continue
+        seen[fid] = {
+            "file_id": fid,
+            "file_name": meta.get("file_name") or meta.get("title") or str(fid),
+            "file_type": meta.get("file_type") or meta.get("mimeType") or "unknown",
+            "folder": meta.get("folder") or "root",
+            "modified_time": meta.get("modified_time") or meta.get("modifiedTime") or "",
+            "source_url": meta.get("source_url") or meta.get("source") or "",
+        }
+    return list(seen.values())
+
+
+def _is_inventory_query(q: str) -> bool:
+    ql = (q or "").strip().lower()
+    content_exclusions = ("corpus", "synthetic", "described", "mentioned", "inside the", "in neuroroute", "neuroroute's", "evaluation")
+    if any(ex in ql for ex in content_exclusions):
+        return False
+    patterns = (
+        "what documents are available",
+        "list my indexed",
+        "list all my indexed",
+        "which pdf",
+        "how many pdf",
+        "how many documents are indexed",
+        "how many files are indexed",
+        "how many documents do i have",
+        "how many files do i have",
+        "how many documents are available",
+        "how many documents are there",
+        "how many files are there",
+        "total number of indexed documents",
+        "total number of documents",
+        "count my documents",
+        "show my indexed documents",
+        "what files are indexed",
+        "list all indexed",
+        "list all documents",
+        "list my documents",
+    )
+    return any(p in ql for p in patterns)
+
+
+def _match_exact_filename(q: str, inventory: List[dict]) -> Optional[dict]:
+    ql = (q or "").strip().lower()
+    for item in inventory:
+        fname = (item.get("file_name") or "").lower()
+        if fname and fname in ql:
+            return item
+    return None
+
+
+def _format_inventory_response(query: str, inventory: List[dict], total_drive_files: Optional[int] = None) -> str:
+    ql = (query or "").lower()
+    filtered = (
+        [i for i in inventory if "pdf" in (i.get("file_type") or "").lower() or (i.get("file_name") or "").lower().endswith(".pdf")]
+        if "pdf" in ql
+        else inventory
+    )
+    if any(kw in ql for kw in ("how many", "count my", "total number of")):
+        return str(len(filtered))
+    if not filtered:
+        return "Your indexed collection currently contains **0 matching documents**."
+    label = "document" if len(filtered) == 1 else "documents"
+    drive_note = f" out of **{total_drive_files}** Google Drive files" if total_drive_files is not None else ""
+    lines = [
+        f"Your indexed collection contains **{len(filtered)} {label}**{drive_note} (counted by unique Drive file ID, distinct from chunks):\n",
+        "| Filename | Type | Folder | Source |",
+        "| --- | --- | --- | --- |",
+    ]
+    for item in filtered:
+        link = f"[Google Drive]({item['source_url']})" if item.get("source_url") else "N/A"
+        lines.append(f"| {item['file_name']} | {item['file_type']} | {item['folder']} | {link} |")
+    return "\n".join(lines)
+
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
@@ -706,3 +809,246 @@ def sync_drive(req: LoginRequest, authorization: Optional[str] = Header(default=
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("api:app", host="127.0.0.1", port=8000, reload=True)
+
+
+# === BROWSER-BASED INGESTION ENDPOINTS ===
+
+class IngestStartRequest(BaseModel):
+    email: str
+
+
+class IngestVectorItem(BaseModel):
+    chunk_id: str
+    vector: List[float]
+
+
+class IngestVectorsRequest(BaseModel):
+    email: str
+    fingerprint: str
+    items: List[IngestVectorItem]
+
+
+class IngestCommitRequest(BaseModel):
+    email: str
+
+
+@app.post("/api/ingest/start")
+async def ingest_start(req: IngestStartRequest, authorization: Optional[str] = Header(default=None)):
+    """Extracts and chunks Drive documents on the server, creating a browser-embedding transaction."""
+    if os.getenv("APP_MODE", "personal").lower() == "demo":
+        raise HTTPException(status_code=403, detail="Ingestion is disabled in demo mode.")
+    user_id = verify_session_access(req.email, authorization)
+    from starlette.concurrency import run_in_threadpool
+    from chunking import chunk_documents
+    from ingest_manager import start_ingestion_tx
+
+    def _extract_and_chunk():
+        docs = load_documents(user_id)
+        chunks = chunk_documents(
+            docs,
+            strategy="structure_aware",
+            chunk_size=192,
+            chunk_overlap=48,
+            contextual_enrichment=True,
+        ) if docs else []
+        return len(docs), chunks
+
+    doc_count, chunks = await run_in_threadpool(_extract_and_chunk)
+    return start_ingestion_tx(BACKEND_DIR, user_id, doc_count, chunks)
+
+
+@app.get("/api/ingest/{transaction_id}/status")
+async def ingest_status(transaction_id: str, email: str, authorization: Optional[str] = Header(default=None)):
+    user_id = verify_session_access(email, authorization)
+    from ingest_manager import get_tx_status
+    return get_tx_status(BACKEND_DIR, user_id, transaction_id)
+
+
+@app.get("/api/ingest/{transaction_id}/batch")
+async def ingest_batch(
+    transaction_id: str,
+    email: str,
+    offset: int = 0,
+    limit: int = 8,
+    authorization: Optional[str] = Header(default=None),
+):
+    user_id = verify_session_access(email, authorization)
+    from ingest_manager import get_tx_batch
+    return get_tx_batch(BACKEND_DIR, user_id, transaction_id, offset=offset, limit=limit)
+
+
+@app.post("/api/ingest/{transaction_id}/vectors")
+async def ingest_vectors(
+    transaction_id: str,
+    req: IngestVectorsRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user_id = verify_session_access(req.email, authorization)
+    from ingest_manager import submit_tx_vectors
+    return submit_tx_vectors(
+        BACKEND_DIR,
+        user_id,
+        transaction_id,
+        req.fingerprint,
+        [i.model_dump() for i in req.items],
+    )
+
+
+@app.post("/api/ingest/{transaction_id}/commit")
+async def ingest_commit(
+    transaction_id: str,
+    req: IngestCommitRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user_id = verify_session_access(req.email, authorization)
+    from ingest_manager import commit_tx
+    vs, result = commit_tx(BACKEND_DIR, user_id, transaction_id)
+    sessions[user_id] = {
+        "vectorstore": vs,
+        "status": "ready",
+        "empty_workspace": vs is None,
+        "config": default_config.copy(),
+    }
+    return result
+
+
+@app.delete("/api/ingest/{transaction_id}")
+async def ingest_cancel(transaction_id: str, email: str, authorization: Optional[str] = Header(default=None)):
+    user_id = verify_session_access(email, authorization)
+    from ingest_manager import cancel_tx
+    return cancel_tx(BACKEND_DIR, user_id, transaction_id)
+
+
+# === BROWSER-BASED RETRIEVAL & GENERATION ENDPOINTS ===
+
+class ChatPrepareRequest(BaseModel):
+    email: str
+    query: str
+    conversation_id: str
+
+
+class ChatRetrieveRequest(BaseModel):
+    email: str
+    transaction_id: str
+    query_vector: Optional[List[float]] = None
+    embedding_fingerprint: Optional[str] = None
+
+
+class RerankScoreItem(BaseModel):
+    chunk_id: str
+    score: float
+
+
+class ChatGenerateRequest(BaseModel):
+    email: str
+    transaction_id: str
+    reranker_fingerprint: Optional[str] = None
+    scores: Optional[List[RerankScoreItem]] = None
+
+
+@app.post("/api/chat/prepare")
+async def chat_prepare(req: ChatPrepareRequest, authorization: Optional[str] = Header(default=None)):
+    user_id = verify_session_access(req.email, authorization)
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Query cannot be empty.")
+    validate_safe_id(req.conversation_id, "conversation_id")
+    get_user_vectorstore(user_id)
+    try:
+        conv = load_conversation_file(user_id, req.conversation_id)
+        prior = conv.get("messages", [])
+    except HTTPException:
+        prior = []
+    from retrieval_tx_manager import prepare_retrieval_tx
+    return prepare_retrieval_tx(BACKEND_DIR, user_id, req.conversation_id, req.query, prior_history=prior)
+
+
+@app.post("/api/chat/retrieve")
+async def chat_retrieve(req: ChatRetrieveRequest, authorization: Optional[str] = Header(default=None)):
+    user_id = verify_session_access(req.email, authorization)
+    vectorstore = get_user_vectorstore(user_id)
+    if vectorstore is None:
+        raise HTTPException(status_code=400, detail="No indexed documents found in workspace.")
+    from retrieval_tx_manager import execute_retrieval_tx
+    return execute_retrieval_tx(
+        BACKEND_DIR,
+        user_id,
+        req.transaction_id,
+        vectorstore,
+        query_vector=req.query_vector,
+        embedding_fingerprint=req.embedding_fingerprint,
+    )
+
+
+@app.post("/api/chat/generate")
+async def chat_generate(req: ChatGenerateRequest, authorization: Optional[str] = Header(default=None)):
+    user_id = verify_session_access(req.email, authorization)
+    from retrieval_tx_manager import finalize_retrieval_candidates
+    tx, docs = finalize_retrieval_candidates(
+        BACKEND_DIR,
+        user_id,
+        req.transaction_id,
+        reranker_fingerprint=req.reranker_fingerprint,
+        scores=[s.model_dump() for s in req.scores] if req.scores else None,
+    )
+
+    conv_id = tx["conversation_id"]
+    query = tx["query"]
+    try:
+        conv = load_conversation_file(user_id, conv_id)
+    except HTTPException:
+        conv = {
+            "id": conv_id,
+            "title": query[:40] + ("..." if len(query) > 40 else ""),
+            "messages": [],
+            "createdAt": datetime.now().isoformat(),
+            "updatedAt": datetime.now().isoformat(),
+        }
+    conv["messages"].append({"role": "user", "content": query, "timestamp": datetime.now().isoformat()})
+
+    def _stream():
+        from context_builder import build_context_and_registry
+        from prompt_builder import build_grounded_prompt
+        from query_engine import query_llm_groq
+
+        if _is_inventory_query(query):
+            vs = get_user_vectorstore(user_id)
+            inventory = _extract_tenant_inventory(vs)
+            msg = _format_inventory_response(query, inventory)
+            yield f"data: {json.dumps({'sources': [], 'trace': {'intent': 'DOCUMENT_INVENTORY', 'retrieval_mode': 'metadata_inventory'}})}\n\n"
+            yield f"data: {json.dumps({'delta': msg})}\n\n"
+            conv["messages"].append({
+                "role": "assistant",
+                "content": msg,
+                "sources": [],
+                "timestamp": datetime.now().isoformat(),
+            })
+            conv["updatedAt"] = datetime.now().isoformat()
+            save_conversation(user_id, conv)
+            yield f"data: {json.dumps({'done': True})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        sources, _ctx_stats = build_context_and_registry(docs)
+        yield f"data: {json.dumps({'sources': sources, 'trace': {'intent': tx['route'], 'retrieval_mode': 'browser_hybrid'}})}\n\n"
+        prompt = build_grounded_prompt(sources, query)
+        accumulated = []
+        try:
+            for chunk in query_llm_groq(prompt, temperature=default_config["temperature"]):
+                accumulated.append(chunk)
+                yield f"data: {json.dumps({'delta': chunk})}\n\n"
+            full_response = "".join(accumulated)
+            if full_response:
+                conv["messages"].append({
+                    "role": "assistant",
+                    "content": full_response,
+                    "sources": sources,
+                    "timestamp": datetime.now().isoformat(),
+                })
+                conv["updatedAt"] = datetime.now().isoformat()
+                save_conversation(user_id, conv)
+            yield f"data: {json.dumps({'done': True})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(_stream(), media_type="text/event-stream")

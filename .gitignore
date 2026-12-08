@@ -22,3 +22,5 @@ backend/user_data/
 artifacts/evaluation/indexes/
 backend/artifacts/evaluation/indexes/
 .venv-cloud/
+.venv-cloud-opt/
+*.log

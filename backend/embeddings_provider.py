@@ -85,8 +85,11 @@ class GeminiEmbeddings(Embeddings):
 
 
 def get_embeddings() -> Embeddings:
-    """Factory returning local, gemini, voyage, or onnx (FastEmbed) embeddings."""
+    """Factory returning local, gemini, voyage, onnx, or browser placeholder embeddings."""
     provider = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+    if provider == "browser":
+        from ingest_manager import _PlaceholderEmbeddings
+        return _PlaceholderEmbeddings()
     if provider == "onnx":
         model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
         dims = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { apiService } from '../services/api';
+import { runBrowserChat } from '../services/browserChat';
+import { runBrowserSync } from '../services/browserSync';
 import { User, Conversation, ConversationSummary, ModelConfig, Message } from '../types';
 
 // === 1. AUTHENTICATION STORE ===
@@ -42,6 +44,9 @@ export const useAuthStore = create<AuthState>()(
             if (res.session_token) {
               apiService.setSessionToken(res.session_token);
             }
+            if (process.env.NEXT_PUBLIC_INFERENCE_MODE === 'browser' && res.requires_browser_sync) {
+              await runBrowserSync(res.email);
+            }
             set({ 
               isAuthenticated: true, 
               user: { 
@@ -72,12 +77,21 @@ export const useAuthStore = create<AuthState>()(
               let pollCount = 0;
               const maxPolls = 160; // 160 * 1.5s = 240s (4 minutes) max login timeout
 
-              const handleSuccess = (successRes: any) => {
+              const handleSuccess = async (successRes: any) => {
                 if (isResolved) return;
                 isResolved = true;
                 clearInterval(pollInterval);
                 if (successRes.session_token) {
                   apiService.setSessionToken(successRes.session_token);
+                }
+                if (process.env.NEXT_PUBLIC_INFERENCE_MODE === 'browser' && successRes.requires_browser_sync) {
+                  try {
+                    await runBrowserSync(successRes.email);
+                  } catch (syncErr: any) {
+                    set({ isLoading: false, error: syncErr?.message || 'Document synchronization failed.' });
+                    resolve(false);
+                    return;
+                  }
                 }
                 try {
                   popup?.close();
@@ -391,7 +405,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
     };
 
     try {
-      await apiService.streamChat(
+      const useBrowserInference = process.env.NEXT_PUBLIC_INFERENCE_MODE === 'browser';
+      if (useBrowserInference) {
+        await runBrowserChat(
+          email,
+          query,
+          activeId,
+          (chunkText) => {
+            latestChunkText = chunkText;
+            if (!flushTimer) {
+              flushTimer = setTimeout(flushChunk, 40);
+            }
+          },
+          (err) => {
+            set({ error: err });
+          },
+          (sources, trace) => {
+            const current = get().currentConversation;
+            if (!current) return;
+            const msgs = [...current.messages];
+            const lastIdx = msgs.length - 1;
+            if (lastIdx >= 0 && msgs[lastIdx].role === 'assistant') {
+              msgs[lastIdx] = { ...msgs[lastIdx], sources, trace };
+              set({ currentConversation: { ...current, messages: msgs } });
+            }
+          },
+          controller.signal
+        );
+      } else {
+        await apiService.streamChat(
         email,
         query,
         activeId,
@@ -421,6 +463,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         undefined,
         controller.signal
       );
+      }
       
       // Complete streaming, reload sidebar list to reflect new/updated conversation
       set({ isStreaming: false });

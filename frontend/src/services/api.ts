@@ -18,7 +18,7 @@ export const apiService = {
     return tok ? { Authorization: `Bearer ${tok}` } : {};
   },
 
-  async login(email: string, txId?: string): Promise<{ success: boolean; email: string; isNew?: boolean; name?: string; picture?: string; requires_auth?: boolean; auth_url?: string; tx_id?: string; status?: string; session_token?: string }> {
+  async login(email: string, txId?: string): Promise<{ success: boolean; email: string; isNew?: boolean; requires_browser_sync?: boolean; name?: string; picture?: string; requires_auth?: boolean; auth_url?: string; tx_id?: string; status?: string; session_token?: string }> {
     const res = await fetch(`${API_BASE_URL}/api/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.getAuthHeaders() },
@@ -138,7 +138,8 @@ export const apiService = {
       const decoder = new TextDecoder();
       let buffer = '';
 
-      while (true) {
+      let accumulatedText = '';
+    while (true) {
         const { value, done } = await reader.read();
         if (done) break;
 
@@ -175,6 +176,200 @@ export const apiService = {
       }
     } catch (err: any) {
       onError(err.message || 'Network streaming error');
+    }
+  },
+};
+
+
+export interface IngestStartResponse {
+  transaction_id: string;
+  total_documents: number;
+  total_chunks: number;
+  batch_size: number;
+  expected_fingerprint: string;
+  status: string;
+  expires_at: number;
+}
+
+export interface IngestBatchResponse {
+  transaction_id: string;
+  offset: number;
+  limit: number;
+  total_chunks: number;
+  items: Array<{ chunk_id: string; text: string }>;
+}
+
+export interface ChatPrepareResponse {
+  transaction_id: string;
+  route: string;
+  rewritten_query: string;
+  needs_dense: boolean;
+  needs_rerank: boolean;
+  expected_embedding_fingerprint: string;
+  expected_reranker_fingerprint: string;
+  status: string;
+  expires_at: number;
+}
+
+export interface ChatRetrieveResponse {
+  transaction_id: string;
+  status: string;
+  needs_rerank: boolean;
+  rewritten_query: string;
+  expected_reranker_fingerprint: string;
+  candidates: Array<{ chunk_id: string; text: string }>;
+}
+
+async function parseErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data?.detail) return String(data.detail);
+  } catch {}
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+export const browserApiService = {
+  async ingestStart(email: string, signal?: AbortSignal): Promise<IngestStartResponse> {
+    const res = await fetch(`${API_BASE_URL}/api/ingest/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiService.getAuthHeaders() },
+      signal,
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to start ingestion'));
+    return res.json();
+  },
+
+  async ingestBatch(txId: string, email: string, offset: number, limit: number, signal?: AbortSignal): Promise<IngestBatchResponse> {
+    const res = await fetch(
+      `${API_BASE_URL}/api/ingest/${encodeURIComponent(txId)}/batch?email=${encodeURIComponent(email)}&offset=${offset}&limit=${limit}`,
+      { headers: { ...apiService.getAuthHeaders() }, signal }
+    );
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to fetch ingestion batch'));
+    return res.json();
+  },
+
+  async ingestVectors(
+    txId: string,
+    email: string,
+    fingerprint: string,
+    items: Array<{ chunk_id: string; vector: number[] }>,
+    signal?: AbortSignal
+  ): Promise<{ accepted_vectors: number; remaining_chunks: number; status: string }> {
+    const res = await fetch(`${API_BASE_URL}/api/ingest/${encodeURIComponent(txId)}/vectors`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiService.getAuthHeaders() },
+      signal,
+      body: JSON.stringify({ email, fingerprint, items }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to submit vectors'));
+    return res.json();
+  },
+
+  async ingestCommit(txId: string, email: string, signal?: AbortSignal): Promise<{ status: string; total_chunks: number }> {
+    const res = await fetch(`${API_BASE_URL}/api/ingest/${encodeURIComponent(txId)}/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiService.getAuthHeaders() },
+      signal,
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to commit ingestion'));
+    return res.json();
+  },
+
+  async ingestCancel(txId: string, email: string): Promise<void> {
+    await fetch(
+      `${API_BASE_URL}/api/ingest/${encodeURIComponent(txId)}?email=${encodeURIComponent(email)}`,
+      { method: 'DELETE', headers: { ...apiService.getAuthHeaders() } }
+    );
+  },
+
+  async chatPrepare(email: string, query: string, conversationId: string, signal?: AbortSignal): Promise<ChatPrepareResponse> {
+    const res = await fetch(`${API_BASE_URL}/api/chat/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiService.getAuthHeaders() },
+      signal,
+      body: JSON.stringify({ email, query, conversation_id: conversationId }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to prepare chat'));
+    return res.json();
+  },
+
+  async chatRetrieve(
+    email: string,
+    transactionId: string,
+    queryVector?: number[],
+    embeddingFingerprint?: string,
+    signal?: AbortSignal
+  ): Promise<ChatRetrieveResponse> {
+    const res = await fetch(`${API_BASE_URL}/api/chat/retrieve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiService.getAuthHeaders() },
+      signal,
+      body: JSON.stringify({
+        email,
+        transaction_id: transactionId,
+        query_vector: queryVector,
+        embedding_fingerprint: embeddingFingerprint,
+      }),
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res, 'Failed to retrieve candidates'));
+    return res.json();
+  },
+
+  async chatGenerateStream(
+    email: string,
+    transactionId: string,
+    rerankerFingerprint: string | undefined,
+    scores: Array<{ chunk_id: string; score: number }> | undefined,
+    onChunk: (text: string) => void,
+    onError: (error: string) => void,
+    onSources?: (sources: SourceCitation[], trace?: Record<string, unknown>) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const response = await fetch(`${API_BASE_URL}/api/chat/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiService.getAuthHeaders() },
+      signal,
+      body: JSON.stringify({
+        email,
+        transaction_id: transactionId,
+        reranker_fingerprint: rerankerFingerprint,
+        scores,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(await parseErrorDetail(response, 'Generation request failed'));
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Response stream reader not available.');
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulatedText = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data: ')) continue;
+        const payloadStr = trimmed.slice(6);
+        if (payloadStr === '[DONE]') return;
+        try {
+          const data = JSON.parse(payloadStr);
+          if (data.sources && onSources) onSources(data.sources, data.trace);
+          if (data.delta) {
+            accumulatedText += data.delta;
+            onChunk(accumulatedText);
+          } else if (data.text) {
+            accumulatedText = data.text;
+            onChunk(accumulatedText);
+          }
+          if (data.error) onError(data.error);
+        } catch {}
+      }
     }
   },
 };

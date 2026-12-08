@@ -7,7 +7,7 @@ from config import BACKEND_DIR
 
 def load_or_create_vectorstore(documents=None, user_id="default", use_existing=False, chunk_size=800, chunk_overlap=300):
     index_path = os.path.join(BACKEND_DIR, "user_data", user_id, "faiss_index")
-    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    embeddings = get_embeddings()
 
     if use_existing and os.path.exists(os.path.join(index_path, "index.faiss")):
         print("Loading existing FAISS index...")
