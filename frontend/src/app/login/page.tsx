@@ -142,8 +142,15 @@ export default function LoginPage() {
           </form>
 
           {/* Additional links */}
-          <div className="text-center mt-6 text-sm text-neutral-400 border-t border-neutral-800/40 pt-6">
-            Don&apos;t have an account? <Link href="/signup" className="text-indigo-400 hover:text-indigo-300 font-medium transition-colors">Sign Up with Google</Link>
+          <div className="text-center mt-6 text-sm text-neutral-400 border-t border-neutral-800/40 pt-6 space-y-2">
+            <div>
+              Don&apos;t have an account? <Link href="/signup" className="text-indigo-400 hover:text-indigo-300 font-medium transition-colors">Sign Up with Google</Link>
+            </div>
+            <div className="flex justify-center gap-4 text-xs text-neutral-500">
+              <Link href="/privacy" className="hover:text-neutral-300 transition-colors">Privacy Policy</Link>
+              <span>&middot;</span>
+              <Link href="/terms" className="hover:text-neutral-300 transition-colors">Terms of Service</Link>
+            </div>
           </div>
         </div>
       </motion.div>

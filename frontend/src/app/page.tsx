@@ -348,6 +348,8 @@ export default function LandingPage() {
           <div className="flex gap-6">
             <Link href="#features" className="hover:text-neutral-200">Features</Link>
             <Link href="#architecture" className="hover:text-neutral-200">Architecture</Link>
+            <Link href="/privacy" className="hover:text-neutral-200">Privacy Policy</Link>
+            <Link href="/terms" className="hover:text-neutral-200">Terms of Service</Link>
           </div>
         </div>
       </footer>
