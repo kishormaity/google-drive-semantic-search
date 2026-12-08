@@ -96,8 +96,9 @@ IntelliDocs supports executing both neural models directly inside the user's bro
 - **Browser-Based Retrieval & SSE Delta Streaming**: `POST /api/chat/prepare` (conversational query rewriting + adaptive routing), `POST /api/chat/retrieve` (FAISS + BM25 + RRF + document-specific metadata filtering), and `POST /api/chat/generate` (validated reranker scores + incremental `{"delta": ...}` SSE streaming).
 - **Deterministic Document Inventory**: Count queries (`"How many documents..."`) return exact unique `file_id` counts; listing queries return a structured Markdown table without invoking embeddings, reranking, or LLM generation.
 - **Verified Benchmarks & Tests**:
-  - Backend `pytest` suite: **82 passed, 0 failed, 0 skipped**
-  - Isolated cloud environment (`backend/requirements-cloud.txt`, no `fastembed` / `torch`): **10 passed**
+  - Backend `pytest` suite: **83 passed, 0 failed, 0 skipped**
+  - Isolated cloud environment (`backend/requirements-cloud.txt`, no `fastembed` / `torch`): **11 passed**
+  - Frontend production build (`npm run build`): **passed**
   - Local backend RSS with 2,000 chunks: **188.5 MiB** (browser mode)
 - **Production Deployment**:
   - Render Backend (`EMBEDDING_PROVIDER=browser`, `RERANKER_PROVIDER=browser`): `pip install -r backend/requirements-cloud.txt` / `uvicorn backend.api:app --host 0.0.0.0 --port $PORT`

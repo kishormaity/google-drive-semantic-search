@@ -321,3 +321,69 @@ def test_inventory_query_patterns_and_exclusions():
     sample_inv = [{"file_id": "f1", "file_name": "a.pdf", "file_type": "application/pdf", "folder": "root", "source_url": ""}]
     assert api._format_inventory_response("How many documents are there in my drive?", sample_inv) == "1"
     assert "| Filename |" in api._format_inventory_response("List all my indexed documents.", sample_inv)
+
+
+
+def test_generalized_greeting_and_inventory_routing(tmp_path, monkeypatch):
+    """Verify generalized greeting/inventory detection, content exclusions, and deterministic execution."""
+    import api
+    from fastapi.testclient import TestClient
+    from langchain_core.documents import Document
+
+    greetings = ["hi", "Hello!", "HEY", "good morning", "good evening.", "Thanks!", "thank you", "goodbye"]
+    for g in greetings:
+        assert api._is_greeting_query(g) is True, f"Expected greeting for: {g}"
+        assert api._is_inventory_query(g) is False
+
+    assert api._is_greeting_query("Hi, explain NeuroRoute's architecture") is False
+
+    inv_queries = [
+        "how many documents are in drive",
+        "how many documents are there in my drive",
+        "how many files do i have",
+        "count my documents",
+        "number of files in drive",
+        "total documents",
+        "total number of indexed documents",
+        "how many pdfs are there",
+        "list my files",
+        "show all documents",
+        "what documents are available",
+    ]
+    for q in inv_queries:
+        assert api._is_inventory_query(q) is True, f"Expected inventory for: {q}"
+
+    content_queries = [
+        "How many documents were used in NeuroRoute's evaluation?",
+        "How many files were processed during the experiment?",
+        "How many documents does this research paper mention?",
+    ]
+    for q in content_queries:
+        assert api._is_inventory_query(q) is False, f"Expected non-inventory for: {q}"
+
+    class _OneDocVS:
+        class _Docstore:
+            _dict = {"0": Document(page_content="NeuroRoute", metadata={"file_id": "f1", "file_name": "nr.pdf", "file_type": "application/pdf", "chunk_id": "c1", "source_url": ""})}
+        docstore = _Docstore()
+
+    monkeypatch.setattr(api, "BACKEND_DIR", str(tmp_path))
+    monkeypatch.setattr(api, "get_user_vectorstore", lambda uid: _OneDocVS())
+    monkeypatch.setattr(api, "verify_session_access", lambda email, auth=None: "user_a")
+    llm_called = []
+    monkeypatch.setattr("query_engine.query_llm_groq", lambda *a, **kw: (llm_called.append(True), iter(["ok"]))[1])
+
+    client = TestClient(api.app)
+    for q, expected_substr in [("hi", "Hello!"), ("how many documents are in drive", '"delta": "1"')]:
+        p = client.post("/api/chat/prepare", json={"email": "a@example.com", "conversation_id": "c_det", "query": q})
+        assert p.status_code == 200
+        assert p.json()["needs_dense"] is False
+        assert p.json()["needs_rerank"] is False
+        tx = p.json()["transaction_id"]
+        r = client.post("/api/chat/retrieve", json={"email": "a@example.com", "transaction_id": tx})
+        assert r.status_code == 200
+        assert r.json()["candidates"] == []
+        g = client.post("/api/chat/generate", json={"email": "a@example.com", "transaction_id": tx})
+        assert g.status_code == 200
+        assert expected_substr in g.text
+        assert '"sources": []' in g.text
+    assert not llm_called

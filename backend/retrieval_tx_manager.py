@@ -100,21 +100,33 @@ def prepare_retrieval_tx(
     from query_router import classify_query_intent, select_retrieval_strategy
     from query_transformer import rewrite_conversational_query
 
-    rewritten = query
-    if prior_history:
-        try:
-            rw_result = rewrite_conversational_query(query, prior_history)
-            if isinstance(rw_result, dict):
-                rewritten = rw_result.get("standalone_query") or query
-            elif isinstance(rw_result, str) and rw_result.strip():
-                rewritten = rw_result
-        except Exception:
-            rewritten = query
+    from api import _is_greeting_query, _is_inventory_query
+    if _is_greeting_query(query):
+        rewritten = query
+        mode = "greeting"
+        needs_dense = False
+        needs_rerank = False
+    elif _is_inventory_query(query):
+        rewritten = query
+        mode = "metadata_inventory"
+        needs_dense = False
+        needs_rerank = False
+    else:
+        rewritten = query
+        if prior_history:
+            try:
+                rw_result = rewrite_conversational_query(query, prior_history)
+                if isinstance(rw_result, dict):
+                    rewritten = rw_result.get("standalone_query") or query
+                elif isinstance(rw_result, str) and rw_result.strip():
+                    rewritten = rw_result
+            except Exception:
+                rewritten = query
 
-    intent, _ = classify_query_intent(rewritten, prior_history)
-    mode = select_retrieval_strategy(intent)
-    needs_dense = mode != "bm25"
-    needs_rerank = mode in ("hybrid_rrf_rerank", "adaptive")
+        intent, _ = classify_query_intent(rewritten, prior_history)
+        mode = select_retrieval_strategy(intent)
+        needs_dense = mode != "bm25"
+        needs_rerank = mode in ("hybrid_rrf_rerank", "adaptive")
 
     with _RTX_LOCK:
         active = _cleanup_expired_rtxs(backend_dir, user_id)
@@ -200,6 +212,19 @@ def execute_retrieval_tx(
         path, tx = _load_rtx(backend_dir, user_id, tx_id)
         if tx["status"] != "prepared":
             raise HTTPException(status_code=409, detail=f"Invalid transaction state: {tx['status']}")
+
+        if tx.get("route") in ("greeting", "metadata_inventory"):
+            tx["candidates"] = []
+            tx["status"] = "ready_to_generate"
+            _save_rtx_atomic(path, tx)
+            return {
+                "transaction_id": tx_id,
+                "status": tx["status"],
+                "needs_rerank": False,
+                "rewritten_query": tx["rewritten_query"],
+                "expected_reranker_fingerprint": BROWSER_RERANKER_FINGERPRINT,
+                "candidates": [],
+            }
 
         if tx["needs_dense"]:
             if embedding_fingerprint != BROWSER_EMBEDDING_FINGERPRINT:

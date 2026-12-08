@@ -507,34 +507,44 @@ def _extract_tenant_inventory(vs) -> List[dict]:
     return list(seen.values())
 
 
-def _is_inventory_query(q: str) -> bool:
-    ql = (q or "").strip().lower()
-    content_exclusions = ("corpus", "synthetic", "described", "mentioned", "inside the", "in neuroroute", "neuroroute's", "evaluation")
-    if any(ex in ql for ex in content_exclusions):
+def _is_greeting_query(q: str) -> bool:
+    import re
+    norm = re.sub(r"[^\w\s]", "", (q or "").strip().lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm:
         return False
-    patterns = (
-        "what documents are available",
-        "list my indexed",
-        "list all my indexed",
-        "which pdf",
-        "how many pdf",
-        "how many documents are indexed",
-        "how many files are indexed",
-        "how many documents do i have",
-        "how many files do i have",
-        "how many documents are available",
-        "how many documents are there",
-        "how many files are there",
-        "total number of indexed documents",
-        "total number of documents",
-        "count my documents",
-        "show my indexed documents",
-        "what files are indexed",
-        "list all indexed",
-        "list all documents",
-        "list my documents",
+    greetings = {
+        "hi", "hi there", "hello", "hello there", "hey", "hey there",
+        "good morning", "good afternoon", "good evening",
+        "thanks", "thank you", "thx", "bye", "goodbye",
+    }
+    return norm in greetings
+
+
+def _is_inventory_query(q: str) -> bool:
+    import re
+    ql = re.sub(r"\s+", " ", (q or "").strip().lower())
+    ql_clean = re.sub(r"[^\w\s]", " ", ql)
+    ql_clean = re.sub(r"\s+", " ", ql_clean).strip()
+    # Exclude content-level questions about a document's contents, experiments, or evaluations
+    content_exclusions = (
+        "corpus", "synthetic", "described", "mentioned", "inside the",
+        "used in", "processed during", "evaluation", "experiment",
+        "paper", "study", "dataset", "benchmark", "chapter", "section",
     )
-    return any(p in ql for p in patterns)
+    if any(ex in ql_clean for ex in content_exclusions):
+        return False
+    count_re = re.compile(
+        r"\b(how many|count|number of|total(?: number of)?)\s+"
+        r"(?:all\s+|my\s+|the\s+|indexed\s+|available\s+|stored\s+)*"
+        r"(documents?|files?|pdfs?|docs?)\b"
+    )
+    list_re = re.compile(
+        r"\b(list|show|what|which|display)\s+"
+        r"(?:all\s+|my\s+|the\s+|indexed\s+|available\s+)*"
+        r"(documents?|files?|pdfs?|docs?)\b"
+    )
+    return bool(count_re.search(ql_clean) or list_re.search(ql_clean))
 
 
 def _match_exact_filename(q: str, inventory: List[dict]) -> Optional[dict]:
@@ -1009,6 +1019,17 @@ async def chat_generate(req: ChatGenerateRequest, authorization: Optional[str] =
         from context_builder import build_context_and_registry
         from prompt_builder import build_grounded_prompt
         from query_engine import query_llm_groq
+
+        if _is_greeting_query(query):
+            msg = "Hello! Ask me anything about your indexed Google Drive documents."
+            yield f"data: {json.dumps({'sources': [], 'trace': {'intent': 'GREETING', 'retrieval_mode': 'deterministic_greeting'}})}\n\n"
+            yield f"data: {json.dumps({'delta': msg})}\n\n"
+            conv["messages"].append({"role": "assistant", "content": msg, "sources": [], "timestamp": datetime.now().isoformat()})
+            conv["updatedAt"] = datetime.now().isoformat()
+            save_conversation(user_id, conv)
+            yield f"data: {json.dumps({'done': True})}\n\n"
+            yield "data: [DONE]\n\n"
+            return
 
         if _is_inventory_query(query):
             vs = get_user_vectorstore(user_id)
