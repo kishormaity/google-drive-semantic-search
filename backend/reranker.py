@@ -68,11 +68,12 @@ class CrossEncoderReranker:
         try:
             if self.provider == "onnx":
                 threads = int(os.getenv("ONNX_THREADS", "1"))
-                batch_size = int(os.getenv("ONNX_RERANK_BATCH_SIZE", "4"))
+                batch_size = int(os.getenv("ONNX_RERANK_BATCH_SIZE", "2"))
                 onnx_model = self.model_name if "Xenova/" in self.model_name else "Xenova/ms-marco-MiniLM-L-6-v2"
-                rr = get_onnx_cross_encoder(onnx_model, threads=threads)
-                texts = [(d.metadata.get("original_text") or d.page_content)[:1500] for d in candidates]
-                scores = list(rr.rerank(query, texts, batch_size=batch_size))
+                with _ONNX_RERANKER_LOCK:
+                    rr = get_onnx_cross_encoder(onnx_model, threads=threads)
+                    texts = [(d.metadata.get("original_text") or d.page_content)[:1500] for d in candidates]
+                    scores = list(rr.rerank(query, texts, batch_size=batch_size))
                 scored = list(zip(candidates, [float(s) for s in scores]))
                 scored.sort(key=lambda x: (-x[1], str(x[0].metadata.get("chunk_id", ""))))
                 return scored[:top_k], True, None

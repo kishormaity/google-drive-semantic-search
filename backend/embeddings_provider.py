@@ -91,7 +91,7 @@ def get_embeddings() -> Embeddings:
         model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
         dims = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
         threads = int(os.getenv("ONNX_THREADS", "1"))
-        batch_size = int(os.getenv("ONNX_EMBED_BATCH_SIZE", "8"))
+        batch_size = int(os.getenv("ONNX_EMBED_BATCH_SIZE", "2"))
         return FastEmbedEmbeddings(model=model, dimensions=dims, threads=threads, batch_size=batch_size)
     if provider == "voyage":
         model = os.getenv("EMBEDDING_MODEL", "voyage-4-lite")
@@ -238,13 +238,14 @@ class FastEmbedEmbeddings(Embeddings):
             return []
         model = self._get_model()
         out: List[List[float]] = []
-        for vec in model.embed(texts, batch_size=self.batch_size):
-            fvec = [float(v) for v in vec]
-            if len(fvec) != self.dimensions:
-                raise ValueError(f"Expected {self.dimensions} dimensions, got {len(fvec)}.")
-            if not all(math.isfinite(v) for v in fvec):
-                raise ValueError("Non-finite value in ONNX embedding vector.")
-            out.append(_l2_normalize(fvec))
+        with _get_onnx_lock():
+            for vec in model.embed(texts, batch_size=self.batch_size):
+                fvec = [float(v) for v in vec]
+                if len(fvec) != self.dimensions:
+                    raise ValueError(f"Expected {self.dimensions} dimensions, got {len(fvec)}.")
+                if not all(math.isfinite(v) for v in fvec):
+                    raise ValueError("Non-finite value in ONNX embedding vector.")
+                out.append(_l2_normalize(fvec))
         return out
 
     def embed_query(self, text: str) -> List[float]:
